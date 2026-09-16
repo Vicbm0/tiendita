@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+
+{% block title %}Login - Tiendita{% endblock %}
+
+{% block content %}
+<div class="card login-box">
+    <h2>Bienvenido a la Tiendita</h2>
+    <form method="POST" action="{{ url_for('login') }}">
+        <input type="text" name="usuario" placeholder="Usuario" required autofocus>
+        <input type="password" name="password" placeholder="Contraseña" required>
+        <button type="submit" class="btn-submit">Ingresar</button>
+    </form>
+</div>
+{% endblock %}

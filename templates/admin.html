@@ -1,0 +1,545 @@
+{% extends 'base.html' %}
+
+{% block title %}Panel Admin - Tiendita{% endblock %}
+
+{% block content %}
+<header>
+    <h2>Dashboard Administrativo</h2>
+    <div>
+        <span>Hola, {{ session['usuario_id'] }} | </span>
+        <a href="{{ url_for('logout') }}" class="btn-logout">Cerrar Sesión</a>
+    </div>
+</header>
+
+<div class="container">
+    <!-- Navegación por Tabs -->
+    <div class="tabs-nav">
+        <button class="tab-btn active" onclick="showTab('inventario')">📦 Inventario</button>
+        <button class="tab-btn" onclick="showTab('empleados')">👥 Empleados</button>
+        <button class="tab-btn" onclick="showTab('ventas')">📊 Historial de Ventas</button>
+        <button class="tab-btn" onclick="showTab('estadisticas')">📊 Estadísticas Avanzadas</button>
+    </div>
+
+    <!-- TAB INVENTARIO -->
+    <div id="tab-inventario" class="tab-content active">
+        <div class="header-actions">
+            <h2>Gestión de Inventario</h2>
+            <button class="btn-add-new" onclick="openProductModal()">+ Nuevo Producto</button>
+        </div>
+        <div class="table-container">
+            <table id="tabla-productos">
+                <thead>
+                    <tr>
+                        <th>SKU</th><th>Nombre</th><th>Marca</th><th>Precio</th><th>Stock</th><th>Estatus</th><th>Acciones</th>
+                    </tr>
+                </thead>
+                <tbody><!-- Llenado por JS --></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- TAB ESTADÍSTICAS -->
+    <div id="tab-estadisticas" class="tab-content">
+        <div class="header-actions">
+            <h2>Estadísticas Avanzadas SQL</h2>
+        </div>
+        
+        <div style="display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap;">
+            <button class="btn-add-new" style="background-color: var(--primary); color: white;" onclick="loadEstadistica('ventas_mayores')">💵 Ventas > $500 (Having)</button>
+            <button class="btn-add-new" style="background-color: var(--secondary); color: white;" onclick="loadEstadistica('estancados')">📦 Prods. Estancados (Subquery)</button>
+            <button class="btn-add-new" style="background-color: var(--success); color: white;" onclick="loadEstadistica('mejores_empleados')">⭐ Mejores Empleados (Join+Subquery)</button>
+            <button class="btn-add-new" style="background-color: #f59e0b; color: white;" onclick="loadEstadistica('top_productos')">🔥 Top 5 Productos (Mix)</button>
+        </div>
+
+        <div class="table-container">
+            <h3 id="est-titulo" style="margin-bottom: 15px; color: var(--text-main);">Selecciona un reporte arriba</h3>
+            <table id="tabla-estadisticas">
+                <thead id="est-head">
+                    <tr><th>Resultados</th></tr>
+                </thead>
+                <tbody id="est-body">
+                    <tr><td>---</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- TAB EMPLEADOS -->
+    <div id="tab-empleados" class="tab-content">
+        <div class="header-actions">
+            <h2>Gestión de Empleados</h2>
+            <button class="btn-add-new" onclick="openEmployeeModal()">+ Nuevo Empleado</button>
+        </div>
+        <div class="table-container">
+            <table id="tabla-empleados">
+                <thead>
+                    <tr>
+                        <th>Clave</th><th>Usuario</th><th>Rol</th><th>Nombre Completo</th><th>Teléfono</th><th>Estatus</th><th>Acciones</th>
+                    </tr>
+                </thead>
+                <tbody><!-- Llenado por JS --></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- TAB VENTAS -->
+    <div id="tab-ventas" class="tab-content">
+        <div class="header-actions">
+            <h2>Historial de Ventas</h2>
+            <a href="/api/admin/ventas/exportar" class="btn-add-new" style="background-color: var(--secondary); text-decoration: none; display: inline-block;">📥 Exportar a Excel (CSV)</a>
+        </div>
+        <div class="table-container">
+            <table id="tabla-ventas">
+                <thead>
+                    <tr>
+                        <th>Ticket</th><th>Fecha</th><th>Empleado</th><th>Total</th><th>Artículos</th><th>Acciones</th>
+                    </tr>
+                </thead>
+                <tbody><!-- Llenado por JS --></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- ================= MODALES ================= -->
+
+<!-- Modal Producto -->
+<div class="modal-overlay" id="modal-producto">
+    <div class="modal-box">
+        <div class="modal-header">
+            <h3 id="producto-modal-title">Nuevo Producto</h3>
+            <button class="btn-close" type="button" onclick="closeModal('modal-producto')">&times;</button>
+        </div>
+        <form id="form-producto" onsubmit="saveProduct(event)">
+            <div class="form-group">
+                <label>SKU</label>
+                <input type="text" id="prod-sku" required>
+            </div>
+            <div class="form-group">
+                <label>Nombre</label>
+                <input type="text" id="prod-nombre" required>
+            </div>
+            <div class="form-group">
+                <label>Marca</label>
+                <input type="text" id="prod-marca">
+            </div>
+            <div style="display: flex; gap: 10px;">
+                <div class="form-group" style="flex: 1;">
+                    <label>Precio ($)</label>
+                    <input type="number" id="prod-precio" step="0.01" required>
+                </div>
+                <div class="form-group" style="flex: 1;">
+                    <label>Stock Inicial</label>
+                    <input type="number" id="prod-stock" required>
+                </div>
+            </div>
+            <button type="submit" class="btn-primary">Guardar Producto</button>
+        </form>
+    </div>
+</div>
+
+<!-- Modal Empleado -->
+<div class="modal-overlay" id="modal-empleado">
+    <div class="modal-box">
+        <div class="modal-header">
+            <h3 id="empleado-modal-title">Nuevo Empleado</h3>
+            <button class="btn-close" type="button" onclick="closeModal('modal-empleado')">&times;</button>
+        </div>
+        <form id="form-empleado" onsubmit="saveEmployee(event)">
+            <div style="display: flex; gap: 10px;">
+                <div class="form-group" style="flex: 1;">
+                    <label>Clave</label>
+                    <input type="text" id="emp-clave" required>
+                </div>
+                <div class="form-group" style="flex: 1;">
+                    <label>Rol</label>
+                    <select id="emp-rol">
+                        <option value="Empleado">Empleado</option>
+                        <option value="Admin">Administrador</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Usuario</label>
+                <input type="text" id="emp-usuario" required>
+            </div>
+            <div class="form-group">
+                <label>Contraseña</label>
+                <input type="password" id="emp-password" placeholder="Dejar en blanco para no cambiar (si es edición)">
+            </div>
+            <div style="display: flex; gap: 10px;">
+                <div class="form-group" style="flex: 1;">
+                    <label>Nombre</label>
+                    <input type="text" id="emp-nombre1" required>
+                </div>
+                <div class="form-group" style="flex: 1;">
+                    <label>Apellido</label>
+                    <input type="text" id="emp-apellidop" required>
+                </div>
+            </div>
+            <button type="submit" class="btn-primary">Guardar Empleado</button>
+        </form>
+    </div>
+</div>
+
+<!-- Modal Venta Detalle -->
+<div class="modal-overlay" id="modal-venta-detalle">
+    <div class="modal-box">
+        <div class="modal-header">
+            <h3>Detalle de Venta: <span id="detalle-ticket-id"></span></h3>
+            <button class="btn-close" type="button" onclick="closeModal('modal-venta-detalle')">&times;</button>
+        </div>
+        <div class="table-container" style="margin-top: 0;">
+            <table>
+                <thead>
+                    <tr><th>SKU</th><th>Producto</th><th>Cant.</th><th>Subtotal</th></tr>
+                </thead>
+                <tbody id="tabla-venta-detalle-body"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+// ==========================================
+// CONTROL DE TABS Y MODALES
+// ==========================================
+function showTab(tabId) {
+    document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+    document.getElementById('tab-' + tabId).classList.add('active');
+    event.currentTarget.classList.add('active');
+    
+    // Cargar datos dependiendo del tab
+    if (tabId === 'inventario') loadInventory();
+    if (tabId === 'empleados') loadEmployees();
+    if (tabId === 'ventas') loadSales();
+}
+
+function openModal(id) {
+    document.getElementById(id).classList.add('active');
+}
+function closeModal(id) {
+    document.getElementById(id).classList.remove('active');
+}
+
+// Variables globales para modo edición
+let currentEditSku = null;
+let currentEditEmp = null;
+
+// ==========================================
+// MÓDULO: INVENTARIO
+// ==========================================
+async function loadInventory() {
+    const res = await fetch('/api/admin/inventario');
+    const data = await res.json();
+    const tbody = document.querySelector('#tabla-productos tbody');
+    tbody.innerHTML = '';
+    data.forEach(p => {
+        const estatusBadge = p.Activo 
+            ? `<span style="background: var(--success); color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">Activo</span>`
+            : `<span style="background: var(--danger); color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">Inactivo</span>`;
+            
+        const toggleBtn = p.Activo
+            ? `<button class="btn-delete" style="background:#64748b;" onclick="toggleProductStatus('${p.SKU}', false)">🚫 Desactivar</button>`
+            : `<button class="btn-edit" style="background:var(--success);" onclick="toggleProductStatus('${p.SKU}', true)">✅ Activar</button>`;
+            
+        tbody.innerHTML += `
+            <tr>
+                <td>${p.SKU}</td>
+                <td>${p.Nombre}</td>
+                <td>${p.Marca || '-'}</td>
+                <td>$${p.Precio}</td>
+                <td><span style="color: ${p.Stock < 5 ? 'var(--danger)' : 'var(--text-main)'}; font-weight: bold;">${p.Stock}</span></td>
+                <td>${estatusBadge}</td>
+                <td class="action-buttons">
+                    <button class="btn-edit" onclick="editProduct('${p.SKU}', '${p.Nombre}', '${p.Marca||''}', ${p.Precio}, ${p.Stock})">✏️ Editar</button>
+                    ${toggleBtn}
+                    <button class="btn-delete" onclick="deleteProduct('${p.SKU}')">🗑️ Eliminar</button>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function openProductModal() {
+    currentEditSku = null;
+    document.getElementById('producto-modal-title').innerText = 'Nuevo Producto';
+    document.getElementById('form-producto').reset();
+    document.getElementById('prod-sku').disabled = false;
+    openModal('modal-producto');
+}
+
+function editProduct(sku, nombre, marca, precio, stock) {
+    currentEditSku = sku;
+    document.getElementById('producto-modal-title').innerText = 'Editar Producto';
+    document.getElementById('prod-sku').value = sku;
+    document.getElementById('prod-sku').disabled = true; // No edit sku
+    document.getElementById('prod-nombre').value = nombre;
+    document.getElementById('prod-marca').value = marca;
+    document.getElementById('prod-precio').value = precio;
+    document.getElementById('prod-stock').value = stock;
+    openModal('modal-producto');
+}
+
+async function saveProduct(e) {
+    e.preventDefault();
+    const data = {
+        sku: document.getElementById('prod-sku').value,
+        nombre: document.getElementById('prod-nombre').value,
+        marca: document.getElementById('prod-marca').value,
+        precio: document.getElementById('prod-precio').value,
+        stock: document.getElementById('prod-stock').value
+    };
+
+    const method = currentEditSku ? 'PUT' : 'POST';
+    const url = currentEditSku ? `/api/admin/inventario/${currentEditSku}` : '/api/admin/inventario';
+
+    const res = await fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+    });
+
+    if (res.ok) {
+        closeModal('modal-producto');
+        loadInventory();
+    } else {
+        alert('Error al guardar producto');
+    }
+}
+
+async function deleteProduct(sku) {
+    if (confirm('⚠️ ¿Seguro que deseas ELIMINAR PERMANENTEMENTE este producto de la base de datos? Si ya tiene ventas, esto fallará.')) {
+        const res = await fetch(`/api/admin/inventario/${sku}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (res.ok) {
+            loadInventory();
+        } else {
+            alert(data.error || 'Error al eliminar');
+        }
+    }
+}
+
+async function toggleProductStatus(sku, nuevoEstado) {
+    const res = await fetch(`/api/admin/inventario/${sku}/toggle`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activo: nuevoEstado })
+    });
+    if(res.ok) loadInventory();
+}
+
+// ==========================================
+// MÓDULO: EMPLEADOS
+// ==========================================
+async function loadEmployees() {
+    const res = await fetch('/api/admin/empleados');
+    const data = await res.json();
+    const tbody = document.querySelector('#tabla-empleados tbody');
+    tbody.innerHTML = '';
+    data.forEach(e => {
+        const estatusBadge = e.Activo 
+            ? `<span style="background: var(--success); color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">Activo</span>`
+            : `<span style="background: var(--danger); color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">Inactivo</span>`;
+            
+        const toggleBtn = e.Activo
+            ? `<button class="btn-delete" style="background:#64748b;" onclick="toggleEmployeeStatus('${e.ClaveEmpleado}', false)">🚫 Desactivar</button>`
+            : `<button class="btn-edit" style="background:var(--success);" onclick="toggleEmployeeStatus('${e.ClaveEmpleado}', true)">✅ Activar</button>`;
+            
+        tbody.innerHTML += `
+            <tr>
+                <td>${e.ClaveEmpleado}</td>
+                <td>${e.Usuario}</td>
+                <td><span style="background: ${e.Rol==='Admin'?'var(--secondary)':'#94a3b8'}; color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">${e.Rol}</span></td>
+                <td>${e.Nombre1} ${e.ApellidoP}</td>
+                <td>${e.Telefono || '-'}</td>
+                <td>${estatusBadge}</td>
+                <td class="action-buttons">
+                    <button class="btn-edit" onclick="editEmployee('${e.ClaveEmpleado}', '${e.Usuario}', '${e.Rol}', '${e.Nombre1}', '${e.ApellidoP}')">✏️ Editar</button>
+                    ${toggleBtn}
+                    <button class="btn-delete" onclick="deleteEmployee('${e.ClaveEmpleado}')">🗑️ Eliminar</button>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function openEmployeeModal() {
+    currentEditEmp = null;
+    document.getElementById('empleado-modal-title').innerText = 'Nuevo Empleado';
+    document.getElementById('form-empleado').reset();
+    document.getElementById('emp-clave').disabled = false;
+    document.getElementById('emp-password').required = true;
+    openModal('modal-empleado');
+}
+
+function editEmployee(clave, usuario, rol, nombre1, apellidop) {
+    currentEditEmp = clave;
+    document.getElementById('empleado-modal-title').innerText = 'Editar Empleado';
+    document.getElementById('emp-clave').value = clave;
+    document.getElementById('emp-clave').disabled = true;
+    document.getElementById('emp-usuario').value = usuario;
+    document.getElementById('emp-rol').value = rol;
+    document.getElementById('emp-nombre1').value = nombre1;
+    document.getElementById('emp-apellidop').value = apellidop;
+    document.getElementById('emp-password').required = false; // Optional password
+    openModal('modal-empleado');
+}
+
+async function saveEmployee(e) {
+    e.preventDefault();
+    const data = {
+        clave: document.getElementById('emp-clave').value,
+        usuario: document.getElementById('emp-usuario').value,
+        password: document.getElementById('emp-password').value,
+        rol: document.getElementById('emp-rol').value,
+        nombre1: document.getElementById('emp-nombre1').value,
+        apellidop: document.getElementById('emp-apellidop').value
+    };
+
+    const method = currentEditEmp ? 'PUT' : 'POST';
+    const url = currentEditEmp ? `/api/admin/empleados/${currentEditEmp}` : '/api/admin/empleados';
+
+    const res = await fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+    });
+
+    if (res.ok) {
+        closeModal('modal-empleado');
+        loadEmployees();
+    } else {
+        const error = await res.json();
+        alert(error.error || 'Error al guardar empleado');
+    }
+}
+
+async function deleteEmployee(clave) {
+    if (confirm('⚠️ ¿Seguro que deseas ELIMINAR PERMANENTEMENTE a este empleado de la base de datos? Si ya ha cobrado ventas, esto fallará.')) {
+        const res = await fetch(`/api/admin/empleados/${clave}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (res.ok) {
+            loadEmployees();
+        } else {
+            alert(data.error || 'Error al eliminar');
+        }
+    }
+}
+
+async function toggleEmployeeStatus(clave, nuevoEstado) {
+    const res = await fetch(`/api/admin/empleados/${clave}/toggle`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activo: nuevoEstado })
+    });
+    const data = await res.json();
+    if(res.ok) {
+        loadEmployees();
+    } else {
+        alert(data.error || 'Error');
+    }
+}
+
+// ==========================================
+// MÓDULO: VENTAS
+// ==========================================
+async function loadSales() {
+    const res = await fetch('/api/admin/ventas');
+    const data = await res.json();
+    const tbody = document.querySelector('#tabla-ventas tbody');
+    tbody.innerHTML = '';
+    data.forEach(v => {
+        tbody.innerHTML += `
+            <tr>
+                <td><strong>${v.ClaveVenta}</strong></td>
+                <td>${v.FechaHora}</td>
+                <td>${v.Empleado || 'Desc.'}</td>
+                <td style="color: var(--success); font-weight: bold;">$${v.Total}</td>
+                <td>${v.Articulos} uds.</td>
+                <td class="action-buttons">
+                    <button class="btn-edit" onclick="viewSaleDetail('${v.ClaveVenta}')" style="background: var(--secondary);">📄 Ver Detalle</button>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+async function viewSaleDetail(clave) {
+    const res = await fetch(`/api/admin/ventas/${clave}`);
+    const data = await res.json();
+    document.getElementById('detalle-ticket-id').innerText = clave;
+    const tbody = document.getElementById('tabla-venta-detalle-body');
+    tbody.innerHTML = '';
+    data.forEach(d => {
+        tbody.innerHTML += `
+            <tr>
+                <td>${d.SKU}</td>
+                <td>${d.Nombre || 'Prod. Eliminado'}</td>
+                <td>${d.Cantidad}</td>
+                <td>$${d.Subtotal}</td>
+            </tr>
+        `;
+    });
+    openModal('modal-venta-detalle');
+}
+
+// ==========================================
+// ESTADÍSTICAS AVANZADAS
+// ==========================================
+async function loadEstadistica(tipo) {
+    const titulos = {
+        'ventas_mayores': 'Tickets Mayores a $500 (Uso de HAVING)',
+        'estancados': 'Productos Nunca Vendidos (Uso de NOT IN / MINUS)',
+        'mejores_empleados': 'Empleados con Ventas Superiores al Promedio (Joins Múltiples y Subqueries)',
+        'top_productos': 'Top 5 Productos Más Vendidos (Mix: Group By, Order, Limit)'
+    };
+
+    document.getElementById('est-titulo').innerText = titulos[tipo];
+    
+    try {
+        const res = await fetch(`/api/admin/estadisticas/${tipo}`);
+        const data = await res.json();
+        
+        const thead = document.getElementById('est-head');
+        const tbody = document.getElementById('est-body');
+        thead.innerHTML = '';
+        tbody.innerHTML = '';
+
+        if (data.length === 0) {
+            thead.innerHTML = '<tr><th>Resultados</th></tr>';
+            tbody.innerHTML = '<tr><td>No hay datos para este reporte.</td></tr>';
+            return;
+        }
+
+        // Crear encabezados dinámicamente
+        const headers = Object.keys(data[0]);
+        let trHead = '<tr>';
+        headers.forEach(h => trHead += `<th>${h.toUpperCase()}</th>`);
+        trHead += '</tr>';
+        thead.innerHTML = trHead;
+
+        // Crear filas
+        data.forEach(row => {
+            let trBody = '<tr>';
+            headers.forEach(h => {
+                let val = row[h];
+                if (typeof val === 'number' && !Number.isInteger(val)) {
+                    val = `$${val.toFixed(2)}`;
+                }
+                trBody += `<td>${val}</td>`;
+            });
+            trBody += '</tr>';
+            tbody.innerHTML += trBody;
+        });
+        
+    } catch (error) {
+        console.error("Error cargando estadística", error);
+    }
+}
+
+// Iniciar cargando inventario
+window.onload = loadInventory;
+</script>
+{% endblock %}

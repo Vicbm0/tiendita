@@ -1,0 +1,168 @@
+{% extends 'base.html' %}
+
+{% block title %}Caja - Tiendita{% endblock %}
+
+{% block content %}
+<header>
+    <h2>Caja Registradora</h2>
+    <div>
+        <span>Usuario: {{ session['usuario_id'] }} | </span>
+        <a href="{{ url_for('logout') }}" class="btn-logout">Cerrar Sesión</a>
+    </div>
+</header>
+
+<main style="padding: 20px;">
+    <div class="pos-layout">
+        <!-- PANEL IZQUIERDO -->
+        <div class="card panel-izquierdo">
+            <div class="buscador-container">
+                <input type="text" id="sku-input" placeholder="Escanea el código o teclea el SKU y presiona Enter..." autocomplete="off">
+                <button class="btn-agregar" onclick="buscarProducto()">+</button>
+            </div>
+            <div style="overflow-y: auto; flex: 1;">
+                <table id="tabla-carrito">
+                    <thead>
+                        <tr>
+                            <th>SKU</th>
+                            <th>Producto</th>
+                            <th>Cant.</th>
+                            <th>Precio Unit.</th>
+                            <th>Subtotal</th>
+                            <th>Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody id="carrito-body"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- PANEL DERECHO -->
+        <div class="card panel-derecho">
+            <div class="totales">
+                <h3 style="color: #7f8c8d; margin-top: 0;">Total a Pagar</h3>
+                <div class="total-monto" id="total-monto">$0.00</div>
+            </div>
+            <div class="acciones">
+                <button class="btn-cobrar" onclick="cobrarVenta()">Cobrar Venta</button>
+                <button class="btn-cancelar" onclick="cancelarVenta()">Cancelar Venta</button>
+            </div>
+        </div>
+    </div>
+</main>
+
+<script>
+    // Foco automático al cargar la página
+    document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById('sku-input').focus();
+    });
+
+    let carrito = [];
+
+    document.getElementById('sku-input').addEventListener('keypress', function (e) {
+        if (e.key === 'Enter') buscarProducto();
+    });
+
+    async function buscarProducto() {
+        const input = document.getElementById('sku-input');
+        const sku = input.value.trim();
+        if (!sku) return;
+
+        try {
+            const response = await fetch(`/api/producto/${sku}`);
+            const data = await response.json();
+
+            if (response.ok) {
+                agregarAlCarrito(data.producto);
+            } else {
+                alert(data.error);
+            }
+        } catch (error) {
+            alert("Error de conexión con la base de datos.");
+        }
+        input.value = '';
+        input.focus();
+    }
+
+    function agregarAlCarrito(productoDB) {
+        const existe = carrito.find(item => item.sku === productoDB.sku);
+        if (existe) {
+            if (existe.cantidad + 1 > productoDB.stock) {
+                alert(`Stock insuficiente. Quedan ${productoDB.stock} unidades.`);
+                return;
+            }
+            existe.cantidad++;
+            existe.subtotal = existe.cantidad * existe.precio;
+        } else {
+            carrito.push({
+                sku: productoDB.sku,
+                nombre: productoDB.nombre,
+                precio: parseFloat(productoDB.precio),
+                cantidad: 1,
+                subtotal: parseFloat(productoDB.precio)
+            });
+        }
+        actualizarTabla();
+    }
+
+    function eliminarDelCarrito(sku) {
+        carrito = carrito.filter(item => item.sku !== sku);
+        actualizarTabla();
+    }
+
+    function cancelarVenta() {
+        if(carrito.length > 0 && confirm("¿Cancelar toda la venta?")) {
+            carrito = [];
+            actualizarTabla();
+            document.getElementById('sku-input').focus();
+        }
+    }
+
+    function actualizarTabla() {
+        const tbody = document.getElementById('carrito-body');
+        tbody.innerHTML = ''; 
+        let total = 0;
+
+        carrito.forEach(item => {
+            total += item.subtotal;
+            tbody.insertAdjacentHTML('beforeend', `
+                <tr>
+                    <td>${item.sku}</td>
+                    <td>${item.nombre}</td>
+                    <td>${item.cantidad}</td>
+                    <td>$${item.precio.toFixed(2)}</td>
+                    <td>$${item.subtotal.toFixed(2)}</td>
+                    <td><button class="btn-eliminar" onclick="eliminarDelCarrito('${item.sku}')">X</button></td>
+                </tr>
+            `);
+        });
+        document.getElementById('total-monto').innerText = `$${total.toFixed(2)}`;
+    }
+
+    async function cobrarVenta() {
+        if (carrito.length === 0) {
+            alert("El carrito está vacío.");
+            return;
+        }
+
+        try {
+            const response = await fetch('/api/venta', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ carrito: carrito })
+            });
+            const data = await response.json();
+
+            if (response.ok) {
+                alert(`Venta cobrada con éxito.\nTicket: ${data.clave_venta}`);
+                carrito = [];
+                actualizarTabla();
+            } else {
+                alert("Error: " + data.error);
+            }
+        } catch (error) {
+            alert("Error al procesar el cobro.");
+        }
+        document.getElementById('sku-input').focus();
+    }
+</script>
+{% endblock %}
