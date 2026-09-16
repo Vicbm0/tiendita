@@ -163,7 +163,14 @@ def api_admin_inventario():
     try:
         with conexion.cursor() as cursor:
             if request.method == 'GET':
-                cursor.execute("SELECT SKU, Nombre, Precio, Marca, Stock, Activo FROM producto")
+                q = request.args.get('q', '').strip()
+                if q:
+                    cursor.execute(
+                        "SELECT SKU, Nombre, Precio, Marca, Stock, Activo FROM producto WHERE Nombre LIKE %s OR SKU LIKE %s OR Marca LIKE %s",
+                        (f'%{q}%', f'%{q}%', f'%{q}%')
+                    )
+                else:
+                    cursor.execute("SELECT SKU, Nombre, Precio, Marca, Stock, Activo FROM producto")
                 return jsonify(cursor.fetchall()), 200
             elif request.method == 'POST':
                 data = request.get_json()

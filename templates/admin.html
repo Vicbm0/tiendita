@@ -22,10 +22,15 @@
 
     <!-- TAB INVENTARIO -->
     <div id="tab-inventario" class="tab-content active">
-        <div class="header-actions">
+        <div class="header-actions" style="margin-bottom: 10px;">
             <h2>Gestión de Inventario</h2>
-            <button class="btn-add-new" onclick="openProductModal()">+ Nuevo Producto</button>
+            <button class="btn-add-new" onclick="openModal('modal-producto')">➕ Nuevo Producto</button>
         </div>
+        
+        <div class="search-container" style="margin-bottom: 15px;">
+            <input type="text" id="search-inventario" placeholder="🔍 Buscar por nombre, marca o SKU..." oninput="loadInventory()" style="padding: 10px; border-radius: 8px; border: 1px solid var(--border); width: 100%; max-width: 400px; font-size: 14px;">
+        </div>
+
         <div class="table-container">
             <table id="tabla-productos">
                 <thead>
@@ -231,7 +236,9 @@ let currentEditEmp = null;
 // MÓDULO: INVENTARIO
 // ==========================================
 async function loadInventory() {
-    const res = await fetch('/api/admin/inventario');
+    const qInput = document.getElementById('search-inventario');
+    const q = qInput ? encodeURIComponent(qInput.value) : '';
+    const res = await fetch(`/api/admin/inventario?q=${q}`);
     const data = await res.json();
     const tbody = document.querySelector('#tabla-productos tbody');
     tbody.innerHTML = '';
