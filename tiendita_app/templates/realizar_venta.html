@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Realizar Venta{% endblock %}
+{% block content %}
+<h1>Realizar Venta</h1>
+
+<form method="POST" id="form-venta">
+    <table id="tabla-lineas">
+        <thead>
+            <tr>
+                <th>Producto</th>
+                <th>Cantidad</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>
+                    <select name="sku">
+                        <option value="">-- Selecciona --</option>
+                        {% for p in productos %}
+                        <option value="{{ p.SKU }}">{{ p.Nombre }} (${{ '%.2f'|format(p.Precio) }})</option>
+                        {% endfor %}
+                    </select>
+                </td>
+                <td><input type="number" name="cantidad" min="1" value="1"></td>
+                <td><button type="button" class="quitar-linea">✕</button></td>
+            </tr>
+        </tbody>
+    </table>
+
+    <button type="button" id="agregar-linea">+ Agregar producto</button>
+    <br><br>
+    <button type="submit">Cobrar venta</button>
+</form>
+
+<template id="plantilla-linea">
+    <tr>
+        <td>
+            <select name="sku">
+                <option value="">-- Selecciona --</option>
+                {% for p in productos %}
+                <option value="{{ p.SKU }}">{{ p.Nombre }} (${{ '%.2f'|format(p.Precio) }})</option>
+                {% endfor %}
+            </select>
+        </td>
+        <td><input type="number" name="cantidad" min="1" value="1"></td>
+        <td><button type="button" class="quitar-linea">✕</button></td>
+    </tr>
+</template>
+
+<script>
+document.getElementById("agregar-linea").addEventListener("click", function () {
+    const plantilla = document.getElementById("plantilla-linea").content.cloneNode(true);
+    document.querySelector("#tabla-lineas tbody").appendChild(plantilla);
+});
+
+document.querySelector("#tabla-lineas tbody").addEventListener("click", function (evento) {
+    if (evento.target.classList.contains("quitar-linea")) {
+        const filas = document.querySelectorAll("#tabla-lineas tbody tr");
+        if (filas.length > 1) {
+            evento.target.closest("tr").remove();
+        }
+    }
+});
+</script>
+{% endblock %}

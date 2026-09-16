@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Reabastecer Inventario{% endblock %}
+{% block content %}
+<h1>Reabastecer Inventario</h1>
+
+<div class="tabs">
+    {% if session.get('rol') == 'admin' %}
+        <a class="tab" href="{{ url_for('admin_ventas') }}">Ventas</a>
+        <a class="tab" href="{{ url_for('admin_empleados') }}">Empleados</a>
+        <a class="tab" href="{{ url_for('admin_inventario') }}">Inventario</a>
+        <a class="tab activo" href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+    {% else %}
+        <a class="tab" href="{{ url_for('realizar_venta') }}">Realizar Venta</a>
+        <a class="tab" href="{{ url_for('agregar_producto') }}">Agregar Producto</a>
+        <a class="tab activo" href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+    {% endif %}
+</div>
+
+<form method="POST" class="formulario">
+    <label for="sku">Seleccionar Producto</label>
+    <select id="sku" name="sku" required autofocus>
+        <option value="">-- Selecciona un producto a reabastecer --</option>
+        {% for p, inv in productos %}
+        <option value="{{ p.SKU }}">
+            [{{ p.SKU }}] {{ p.Nombre }} - {{ p.Marca }} (Stock actual: {{ inv.Cantidad if inv else 0 }})
+        </option>
+        {% endfor %}
+    </select>
+
+    <label for="cantidad">Cantidad a agregar al stock</label>
+    <input type="number" id="cantidad" name="cantidad" min="1" step="1" placeholder="ej. 10" required>
+
+    <button type="submit">Aumentar existencias</button>
+</form>
+{% endblock %}
+

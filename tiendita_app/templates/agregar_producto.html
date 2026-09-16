@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Agregar Producto{% endblock %}
+{% block content %}
+<h1>Agregar Producto</h1>
+
+<form method="POST" class="formulario">
+    <label for="sku">SKU</label>
+    <input type="text" id="sku" name="sku" maxlength="10" required>
+
+    <label for="nombre">Nombre</label>
+    <input type="text" id="nombre" name="nombre" maxlength="100" required>
+
+    <label for="precio">Precio</label>
+    <input type="number" id="precio" name="precio" step="0.01" min="0.01" required>
+
+    <label for="marca">Marca</label>
+    <select id="marca" name="marca" required>
+        {% for m in marcas %}
+        <option value="{{ m }}">{{ m }}</option>
+        {% endfor %}
+    </select>
+
+    <label for="cantidad_inicial">Existencias iniciales</label>
+    <input type="number" id="cantidad_inicial" name="cantidad_inicial" min="0" value="0">
+
+    <button type="submit">Guardar producto</button>
+</form>
+{% endblock %}

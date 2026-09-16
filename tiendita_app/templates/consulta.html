@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Generar Consulta{% endblock %}
+{% block content %}
+<h1>Generar Consulta</h1>
+
+<form method="POST" class="formulario">
+    <label for="tabla">Tabla</label>
+    <select id="tabla" name="tabla" required>
+        {% for nombre in tablas %}
+        <option value="{{ nombre }}" {% if tabla_sel == nombre %}selected{% endif %}>{{ nombre }}</option>
+        {% endfor %}
+    </select>
+
+    <label>Columnas a mostrar (deja vacío para todas)</label>
+    <div class="checklist">
+        {% for nombre, info in tablas.items() %}
+            {% for columna in info.columnas %}
+            <label class="checklist-item" data-tabla="{{ nombre }}">
+                <input type="checkbox" name="columnas" value="{{ columna }}"
+                    {% if columna in columnas_sel %}checked{% endif %}>
+                {{ columna }}
+            </label>
+            {% endfor %}
+        {% endfor %}
+    </div>
+
+    <label for="columna_filtro">Filtrar por columna (opcional)</label>
+    <input type="text" id="columna_filtro" name="columna_filtro" value="{{ columna_filtro or '' }}"
+           placeholder="Ej. Marca, Cantidad, Rol">
+
+    <label for="operador">Operador</label>
+    <select id="operador" name="operador">
+        {% for op in operadores %}
+        <option value="{{ op }}" {% if operador_sel == op %}selected{% endif %}>{{ op }}</option>
+        {% endfor %}
+    </select>
+
+    <label for="valor">Valor</label>
+    <input type="text" id="valor" name="valor" value="{{ valor_filtro or '' }}">
+
+    <button type="submit">Ejecutar consulta</button>
+</form>
+
+{% if resultados is not none %}
+<h2>Resultados ({{ resultados|length }})</h2>
+<table class="tabla-datos">
+    <thead>
+        <tr>
+            {% for c in columnas_resultado %}
+            <th>{{ c }}</th>
+            {% endfor %}
+        </tr>
+    </thead>
+    <tbody>
+        {% for fila in resultados %}
+        <tr>
+            {% for celda in fila %}
+            <td>{{ celda }}</td>
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+<script>
+// Muestra solo las columnas de la tabla seleccionada.
+function actualizarColumnas() {
+    const tablaElegida = document.getElementById("tabla").value;
+    document.querySelectorAll(".checklist-item").forEach(function (item) {
+        item.style.display = item.dataset.tabla === tablaElegida ? "block" : "none";
+    });
+}
+document.getElementById("tabla").addEventListener("change", actualizarColumnas);
+document.addEventListener("DOMContentLoaded", actualizarColumnas);
+</script>
+{% endblock %}

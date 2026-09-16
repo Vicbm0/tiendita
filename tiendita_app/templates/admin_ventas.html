@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Ventas{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<div class="tabs">
+    <a class="tab activo" href="{{ url_for('admin_ventas') }}">Ventas</a>
+    <a class="tab" href="{{ url_for('admin_empleados') }}">Empleados</a>
+    <a class="tab" href="{{ url_for('admin_inventario') }}">Inventario</a>
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card">
+        <span class="kpi-valor">${{ '%.2f'|format(total_hoy) }}</span>
+        <span class="kpi-etiqueta">Vendido hoy</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-valor">{{ ventas|length }}</span>
+        <span class="kpi-etiqueta">Ventas totales</span>
+    </div>
+</div>
+
+<table class="tabla-datos">
+    <thead>
+        <tr>
+            <th>Folio</th>
+            <th>Fecha</th>
+            <th>Empleado</th>
+            <th>Total</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for v in ventas %}
+        <tr>
+            <td>{{ v.ClaveVenta }}</td>
+            <td>{{ v.FechaHora.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>{{ v.empleado.nombre_completo }}</td>
+            <td>${{ '%.2f'|format(v.total) }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}
