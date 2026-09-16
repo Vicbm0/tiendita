@@ -14,10 +14,10 @@ Para poder ejecutar este proyecto en tu computadora, debes tener instalado lo si
 Sigue estos pasos para clonar y correr el proyecto en tu máquina local:
 
 ### 1. Clonar el repositorio
-Descarga los archivos o clona el repositorio usando Git:
+Descarga los archivos o clona el repositorio apuntando directamente a esta versión usando Git:
 ```bash
-git clone <url-de-tu-repo>
-cd TIENDITA
+git clone -b feature/estadisticas-admin https://github.com/Vicbm0/tiendita.git
+cd tiendita
 ```
 
 ### 2. Instalar las dependencias de Python
