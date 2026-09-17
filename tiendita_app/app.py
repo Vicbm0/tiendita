@@ -25,8 +25,8 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet
 from sqlalchemy import text
 
-from tiendita.tiendita_app.config import Config
-from tiendita.tiendita_app.models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
+from config import Config
+from models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
 
 app = Flask(__name__)
 app.config.from_object(Config)
