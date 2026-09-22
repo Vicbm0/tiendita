@@ -535,55 +535,139 @@ def reporte_pdf():
     )
 
 
-# ---------------------------------------------------------------
-# Consultas dinámicas ("cualquier tipo de consulta")
-# ---------------------------------------------------------------
+# Relaciones de FK entre tablas (bidireccional).
+# (origen, destino): (columna_origen, columna_destino)
+RELACIONES = {
+    ("productos", "inventario"): ("SKU", "SKU"),
+    ("inventario", "productos"): ("SKU", "SKU"),
+    ("productos", "detalleventa"): ("SKU", "SKU"),
+    ("detalleventa", "productos"): ("SKU", "SKU"),
+    ("usuarios", "ventas"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "usuarios"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "detalleventa"): ("ClaveVenta", "ClaveVenta"),
+    ("detalleventa", "ventas"): ("ClaveVenta", "ClaveVenta"),
+}
+
+def encontrar_ruta_joins(tablas_sel):
+    """Devuelve los JOINs necesarios para unir todas las tablas.
+    Cada elemento es (tabla_izq, tabla_der, col_izq, col_der).
+    Devuelve None si no es posible unirlas todas."""
+    if len(tablas_sel) <= 1:
+        return []
+
+    visitadas = {tablas_sel[0]}
+    cola = [tablas_sel[0]]
+    joins = []
+
+    while cola:
+        actual = cola.pop(0)
+        for otra in tablas_sel:
+            if otra in visitadas:
+                continue
+            if (actual, otra) in RELACIONES:
+                col_a, col_b = RELACIONES[(actual, otra)]
+                joins.append((actual, otra, col_a, col_b))
+                visitadas.add(otra)
+                cola.append(otra)
+
+    if len(visitadas) != len(tablas_sel):
+        return None
+    return joins
+
+
 @app.route("/admin/consulta", methods=["GET", "POST"])
 @login_required
 @admin_required
 def generar_consulta():
     resultados = None
     columnas_resultado = []
-    tabla_sel = None
+    tablas_sel = []
     columnas_sel = []
     columna_filtro = None
     operador_sel = None
     valor_filtro = ""
 
     if request.method == "POST":
-        tabla_sel = request.form.get("tabla")
+        tablas_sel = request.form.getlist("tablas")
         columnas_sel = request.form.getlist("columnas")
-        columna_filtro = request.form.get("columna_filtro")
+        columna_filtro = request.form.get("columna_filtro") or None
         operador_sel = request.form.get("operador")
         valor_filtro = request.form.get("valor", "")
 
-        info_tabla = TABLAS_CONSULTA.get(tabla_sel)
-        if not info_tabla:
-            flash("Tabla no válida.", "danger")
+        # Validar tablas
+        tablas_sel = [t for t in tablas_sel if t in TABLAS_CONSULTA]
+        if not tablas_sel:
+            flash("Selecciona al menos una tabla.", "warning")
             return redirect(url_for("generar_consulta"))
 
-        columnas_validas = [c for c in columnas_sel if c in info_tabla["columnas"]]
+        # Alias por tabla
+        alias = {t: f"t{i}" for i, t in enumerate(tablas_sel)}
+
+        # Resolver JOINs
+        joins = encontrar_ruta_joins(tablas_sel)
+        if joins is None:
+            flash(
+                "No se pueden unir todas las tablas seleccionadas. "
+                "Revisa que exista una relación (FK) entre ellas.",
+                "danger",
+            )
+            return redirect(url_for("generar_consulta"))
+
+        # Resolver columnas seleccionadas
+        columnas_validas = []
+        for c in columnas_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                columnas_validas.append((t, col))
+
         if not columnas_validas:
-            columnas_validas = info_tabla["columnas"]
+            for t in tablas_sel:
+                for col in TABLAS_CONSULTA[t]["columnas"]:
+                    columnas_validas.append((t, col))
 
-        columnas_sql = ", ".join(f"`{c}`" for c in columnas_validas)
-        sql = f"SELECT {columnas_sql} FROM `{tabla_sel}`"
+        # SELECT con alias "tabla.columna"
+        select_parts = [
+            f"{alias[t]}.`{col}` AS `{t}.{col}`" for t, col in columnas_validas
+        ]
+        columnas_resultado = [f"{t}.{col}" for t, col in columnas_validas]
+
+        # FROM + JOINs
+        sql = (
+            f"SELECT {', '.join(select_parts)} "
+            f"FROM `{tablas_sel[0]}` AS {alias[tablas_sel[0]]}"
+        )
+        for t1, t2, col1, col2 in joins:
+            sql += (
+                f" JOIN `{t2}` AS {alias[t2]} "
+                f"ON {alias[t1]}.`{col1}` = {alias[t2]}.`{col2}`"
+            )
+
+        # WHERE parametrizado
         params = {}
-
         if (
             columna_filtro
-            and columna_filtro in info_tabla["columnas"]
+            and "." in columna_filtro
             and operador_sel in OPERADORES
             and valor_filtro != ""
         ):
-            operador_sql = OPERADORES[operador_sel]
-            valor_final = f"%{valor_filtro}%" if operador_sel == "LIKE" else valor_filtro
-            sql += f" WHERE `{columna_filtro}` {operador_sql} :valor"
-            params["valor"] = valor_final
+            t, col = columna_filtro.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                operador_sql = OPERADORES[operador_sel]
+                valor_final = (
+                    f"%{valor_filtro}%" if operador_sel == "LIKE" else valor_filtro
+                )
+                sql += f" WHERE {alias[t]}.`{col}` {operador_sql} :valor"
+                params["valor"] = valor_final
 
-        filas = db.session.execute(text(sql), params).fetchall()
-        columnas_resultado = columnas_validas
-        resultados = [list(fila) for fila in filas]
+        try:
+            filas = db.session.execute(text(sql), params).fetchall()
+            resultados = [list(f) for f in filas]
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Error al ejecutar la consulta: {e}", "danger")
+            return redirect(url_for("generar_consulta"))
 
     return render_template(
         "consulta.html",
@@ -591,7 +675,7 @@ def generar_consulta():
         operadores=OPERADORES,
         resultados=resultados,
         columnas_resultado=columnas_resultado,
-        tabla_sel=tabla_sel,
+        tablas_sel=tablas_sel,
         columnas_sel=columnas_sel,
         columna_filtro=columna_filtro,
         operador_sel=operador_sel,

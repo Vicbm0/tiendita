@@ -4,29 +4,41 @@
 <h1>Generar Consulta</h1>
 
 <form method="POST" class="formulario">
-    <label for="tabla">Tabla</label>
-    <select id="tabla" name="tabla" required>
-        {% for nombre in tablas %}
-        <option value="{{ nombre }}" {% if tabla_sel == nombre %}selected{% endif %}>{{ nombre }}</option>
-        {% endfor %}
-    </select>
-
-    <label>Columnas a mostrar (deja vacío para todas)</label>
+    <label>Tablas a consultar</label>
     <div class="checklist">
+        {% for nombre in tablas %}
+        <label class="checklist-item">
+            <input type="checkbox" name="tablas" value="{{ nombre }}" class="tabla-check"
+                {% if nombre in tablas_sel %}checked{% endif %}>
+            {{ nombre }}
+        </label>
+        {% endfor %}
+    </div>
+
+    <label>Columnas a mostrar (vacío = todas las de las tablas elegidas)</label>
+    <div class="checklist" id="columnas-container">
         {% for nombre, info in tablas.items() %}
             {% for columna in info.columnas %}
-            <label class="checklist-item" data-tabla="{{ nombre }}">
-                <input type="checkbox" name="columnas" value="{{ columna }}"
-                    {% if columna in columnas_sel %}checked{% endif %}>
-                {{ columna }}
+            {% set full = nombre ~ '.' ~ columna %}
+            <label class="checklist-item columna-item" data-tabla="{{ nombre }}">
+                <input type="checkbox" name="columnas" value="{{ full }}"
+                    {% if full in columnas_sel %}checked{% endif %}>
+                {{ full }}
             </label>
             {% endfor %}
         {% endfor %}
     </div>
 
     <label for="columna_filtro">Filtrar por columna (opcional)</label>
-    <input type="text" id="columna_filtro" name="columna_filtro" value="{{ columna_filtro or '' }}"
-           placeholder="Ej. Marca, Cantidad, Rol">
+    <select id="columna_filtro" name="columna_filtro">
+        <option value="">-- Sin filtro --</option>
+        {% for nombre, info in tablas.items() %}
+            {% for columna in info.columnas %}
+            {% set full = nombre ~ '.' ~ columna %}
+            <option value="{{ full }}" {% if columna_filtro == full %}selected{% endif %}>{{ full }}</option>
+            {% endfor %}
+        {% endfor %}
+    </select>
 
     <label for="operador">Operador</label>
     <select id="operador" name="operador">
@@ -64,14 +76,18 @@
 {% endif %}
 
 <script>
-// Muestra solo las columnas de la tabla seleccionada.
 function actualizarColumnas() {
-    const tablaElegida = document.getElementById("tabla").value;
-    document.querySelectorAll(".checklist-item").forEach(function (item) {
-        item.style.display = item.dataset.tabla === tablaElegida ? "block" : "none";
+    const tablasElegidas = Array.from(
+        document.querySelectorAll(".tabla-check:checked")
+    ).map(cb => cb.value);
+
+    document.querySelectorAll(".columna-item").forEach(function (item) {
+        item.style.display = tablasElegidas.includes(item.dataset.tabla) ? "block" : "none";
     });
 }
-document.getElementById("tabla").addEventListener("change", actualizarColumnas);
+document.querySelectorAll(".tabla-check").forEach(function (cb) {
+    cb.addEventListener("change", actualizarColumnas);
+});
 document.addEventListener("DOMContentLoaded", actualizarColumnas);
 </script>
 {% endblock %}
