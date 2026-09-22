@@ -232,6 +232,17 @@ function closeModal(id) {
 let currentEditSku = null;
 let currentEditEmp = null;
 
+// Función de sanitización para prevenir XSS
+function escapeHTML(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 // ==========================================
 // MÓDULO: INVENTARIO
 // ==========================================
@@ -253,16 +264,16 @@ async function loadInventory() {
             
         tbody.innerHTML += `
             <tr>
-                <td>${p.SKU}</td>
-                <td>${p.Nombre}</td>
-                <td>${p.Marca || '-'}</td>
+                <td>${escapeHTML(p.SKU)}</td>
+                <td>${escapeHTML(p.Nombre)}</td>
+                <td>${escapeHTML(p.Marca || '-')}</td>
                 <td>$${p.Precio}</td>
                 <td><span style="color: ${p.Stock < 5 ? 'var(--danger)' : 'var(--text-main)'}; font-weight: bold;">${p.Stock}</span></td>
                 <td>${estatusBadge}</td>
                 <td class="action-buttons">
-                    <button class="btn-edit" onclick="editProduct('${p.SKU}', '${p.Nombre}', '${p.Marca||''}', ${p.Precio}, ${p.Stock})">✏️ Editar</button>
+                    <button class="btn-edit" onclick="editProduct('${escapeHTML(p.SKU)}', '${escapeHTML(p.Nombre)}', '${escapeHTML(p.Marca||'')}', ${p.Precio}, ${p.Stock})">✏️ Editar</button>
                     ${toggleBtn}
-                    <button class="btn-delete" onclick="deleteProduct('${p.SKU}')">🗑️ Eliminar</button>
+                    <button class="btn-delete" onclick="deleteProduct('${escapeHTML(p.SKU)}')">🗑️ Eliminar</button>
                 </td>
             </tr>
         `;
@@ -356,16 +367,16 @@ async function loadEmployees() {
             
         tbody.innerHTML += `
             <tr>
-                <td>${e.ClaveEmpleado}</td>
-                <td>${e.Usuario}</td>
-                <td><span style="background: ${e.Rol==='Admin'?'var(--secondary)':'#94a3b8'}; color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">${e.Rol}</span></td>
-                <td>${e.Nombre1} ${e.ApellidoP}</td>
-                <td>${e.Telefono || '-'}</td>
+                <td>${escapeHTML(e.ClaveEmpleado)}</td>
+                <td>${escapeHTML(e.Usuario)}</td>
+                <td><span style="background: ${e.Rol==='Admin'?'var(--secondary)':'#94a3b8'}; color: white; padding: 3px 8px; border-radius: 12px; font-size: 12px;">${escapeHTML(e.Rol)}</span></td>
+                <td>${escapeHTML(e.Nombre1)} ${escapeHTML(e.ApellidoP)}</td>
+                <td>${escapeHTML(e.Telefono || '-')}</td>
                 <td>${estatusBadge}</td>
                 <td class="action-buttons">
-                    <button class="btn-edit" onclick="editEmployee('${e.ClaveEmpleado}', '${e.Usuario}', '${e.Rol}', '${e.Nombre1}', '${e.ApellidoP}')">✏️ Editar</button>
+                    <button class="btn-edit" onclick="editEmployee('${escapeHTML(e.ClaveEmpleado)}', '${escapeHTML(e.Usuario)}', '${escapeHTML(e.Rol)}', '${escapeHTML(e.Nombre1)}', '${escapeHTML(e.ApellidoP)}')">✏️ Editar</button>
                     ${toggleBtn}
-                    <button class="btn-delete" onclick="deleteEmployee('${e.ClaveEmpleado}')">🗑️ Eliminar</button>
+                    <button class="btn-delete" onclick="deleteEmployee('${escapeHTML(e.ClaveEmpleado)}')">🗑️ Eliminar</button>
                 </td>
             </tr>
         `;
@@ -460,13 +471,13 @@ async function loadSales() {
     data.forEach(v => {
         tbody.innerHTML += `
             <tr>
-                <td><strong>${v.ClaveVenta}</strong></td>
-                <td>${v.FechaHora}</td>
-                <td>${v.Empleado || 'Desc.'}</td>
+                <td><strong>${escapeHTML(v.ClaveVenta)}</strong></td>
+                <td>${escapeHTML(v.FechaHora)}</td>
+                <td>${escapeHTML(v.Empleado || 'Desc.')}</td>
                 <td style="color: var(--success); font-weight: bold;">$${v.Total}</td>
                 <td>${v.Articulos} uds.</td>
                 <td class="action-buttons">
-                    <button class="btn-edit" onclick="viewSaleDetail('${v.ClaveVenta}')" style="background: var(--secondary);">📄 Ver Detalle</button>
+                    <button class="btn-edit" onclick="viewSaleDetail('${escapeHTML(v.ClaveVenta)}')" style="background: var(--secondary);">📄 Ver Detalle</button>
                 </td>
             </tr>
         `;
@@ -482,8 +493,8 @@ async function viewSaleDetail(clave) {
     data.forEach(d => {
         tbody.innerHTML += `
             <tr>
-                <td>${d.SKU}</td>
-                <td>${d.Nombre || 'Prod. Eliminado'}</td>
+                <td>${escapeHTML(d.SKU)}</td>
+                <td>${escapeHTML(d.Nombre || 'Prod. Eliminado')}</td>
                 <td>${d.Cantidad}</td>
                 <td>$${d.Subtotal}</td>
             </tr>
@@ -534,6 +545,8 @@ async function loadEstadistica(tipo) {
                 let val = row[h];
                 if (typeof val === 'number' && !Number.isInteger(val)) {
                     val = `$${val.toFixed(2)}`;
+                } else {
+                    val = escapeHTML(val);
                 }
                 trBody += `<td>${val}</td>`;
             });

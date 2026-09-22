@@ -136,6 +136,16 @@ def api_procesar_venta():
             )
             # 2. Detalles de la venta y descuento de stock
             for item in carrito:
+                # Verificar stock y bloquear fila
+                cursor.execute("SELECT Stock, Nombre FROM producto WHERE SKU = %s FOR UPDATE", (item['sku'],))
+                prod = cursor.fetchone()
+                
+                if not prod:
+                    raise Exception(f"El producto con SKU {item['sku']} no existe en la base de datos.")
+                
+                if prod['Stock'] < item['cantidad']:
+                    raise Exception(f"Stock insuficiente para '{prod['Nombre']}'. (Solicitados: {item['cantidad']}, Disponibles: {prod['Stock']})")
+                
                 cursor.execute(
                     "INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad, PrecioVenta) VALUES (%s, %s, %s, %s)",
                     (clave_venta, item['sku'], item['cantidad'], item['precio'])
@@ -150,7 +160,7 @@ def api_procesar_venta():
     except Exception as e:
         conexion.rollback()
         print(f"Error procesando la venta: {e}")
-        return jsonify({"error": "Error de stock, no se pudo procesar la venta."}), 500
+        return jsonify({"error": str(e)}), 400
         
     finally:
         conexion.close()
@@ -263,6 +273,10 @@ def api_admin_empleados_item(clave):
         with conexion.cursor() as cursor:
             if request.method == 'PUT':
                 data = request.get_json()
+                
+                if clave == session.get('usuario_id') and data['rol'] != 'Admin':
+                    return jsonify({"error": "Seguridad: No puedes quitarte el rol de Administrador a ti mismo."}), 400
+                
                 if data.get('password'):
                     pwd_hash = generate_password_hash(data['password'])
                     cursor.execute(
