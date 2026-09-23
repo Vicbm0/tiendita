@@ -3,8 +3,8 @@
 {% block content %}
 <h1>Generar Consulta</h1>
 
-<form method="POST" class="formulario">
-    <label>Tablas a consultar</label>
+<form method="POST" class="formulario" style="max-width: 650px;">
+    <label><strong>Tablas a consultar</strong></label>
     <div class="checklist">
         {% for nombre in tablas %}
         <label class="checklist-item">
@@ -15,7 +15,7 @@
         {% endfor %}
     </div>
 
-    <label>Columnas a mostrar (vacío = todas las de las tablas elegidas)</label>
+    <label><strong>Columnas a mostrar</strong> (vacío = todas las de las tablas elegidas)</label>
     <div class="checklist" id="columnas-container">
         {% for nombre, info in tablas.items() %}
             {% for columna in info.columnas %}
@@ -29,28 +29,88 @@
         {% endfor %}
     </div>
 
-    <label for="columna_filtro">Filtrar por columna (opcional)</label>
+    <label><strong>Funciones agregadas (opcional)</strong></label>
+    <div id="agregados-container">
+        {% if agregados_sel %}
+            {% for agg in agregados_sel %}
+            <div class="fila-agregado" style="display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem;">
+                <select name="fn_agregada" class="fn-agregada-select" style="flex: 1;">
+                    <option value="">-- Sin función --</option>
+                    {% for fn_k, fn_v in funciones_agregadas.items() %}
+                    <option value="{{ fn_k }}" {% if agg.fn == fn_k %}selected{% endif %}>{{ fn_v }}</option>
+                    {% endfor %}
+                </select>
+                <select name="col_agregada" class="col-agregada-select" style="flex: 1.5;">
+                    <option value="*">* (Todas las filas - solo COUNT)</option>
+                    {% for nombre, info in tablas.items() %}
+                        {% for columna in info.columnas %}
+                        {% set full = nombre ~ '.' ~ columna %}
+                        <option value="{{ full }}" data-tabla="{{ nombre }}" {% if agg.col == full %}selected{% endif %}>{{ full }}</option>
+                        {% endfor %}
+                    {% endfor %}
+                </select>
+                <button type="button" class="btn-quitar-agregado" style="background: #a02020; color: white; border: none; border-radius: 4px; padding: 0.4rem 0.7rem; cursor: pointer;" title="Eliminar función agregada">✕</button>
+            </div>
+            {% endfor %}
+        {% else %}
+            <div class="fila-agregado" style="display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem;">
+                <select name="fn_agregada" class="fn-agregada-select" style="flex: 1;">
+                    <option value="">-- Sin función --</option>
+                    {% for fn_k, fn_v in funciones_agregadas.items() %}
+                    <option value="{{ fn_k }}">{{ fn_v }}</option>
+                    {% endfor %}
+                </select>
+                <select name="col_agregada" class="col-agregada-select" style="flex: 1.5;">
+                    <option value="*">* (Todas las filas - solo COUNT)</option>
+                    {% for nombre, info in tablas.items() %}
+                        {% for columna in info.columnas %}
+                        {% set full = nombre ~ '.' ~ columna %}
+                        <option value="{{ full }}" data-tabla="{{ nombre }}">{{ full }}</option>
+                        {% endfor %}
+                    {% endfor %}
+                </select>
+                <button type="button" class="btn-quitar-agregado" style="background: #a02020; color: white; border: none; border-radius: 4px; padding: 0.4rem 0.7rem; cursor: pointer;" title="Eliminar función agregada">✕</button>
+            </div>
+        {% endif %}
+    </div>
+    <button type="button" id="btn-agregar-agregado" style="background: #4a7c6f; color: white; border: none; border-radius: 4px; font-size: 0.85rem; padding: 0.35rem 0.7rem; cursor: pointer; align-self: flex-start; margin-bottom: 0.5rem;">+ Agregar función agregada</button>
+
+    <label><strong>Agrupar por columna(s) (GROUP BY - opcional)</strong></label>
+    <div class="checklist" id="agrupamiento-container">
+        {% for nombre, info in tablas.items() %}
+            {% for columna in info.columnas %}
+            {% set full = nombre ~ '.' ~ columna %}
+            <label class="checklist-item agrupar-item" data-tabla="{{ nombre }}">
+                <input type="checkbox" name="agrupar_por" value="{{ full }}"
+                    {% if full in agrupar_sel %}checked{% endif %}>
+                {{ full }}
+            </label>
+            {% endfor %}
+        {% endfor %}
+    </div>
+
+    <label for="columna_filtro"><strong>Filtrar por columna (WHERE - opcional)</strong></label>
     <select id="columna_filtro" name="columna_filtro">
         <option value="">-- Sin filtro --</option>
         {% for nombre, info in tablas.items() %}
             {% for columna in info.columnas %}
             {% set full = nombre ~ '.' ~ columna %}
-            <option value="{{ full }}" {% if columna_filtro == full %}selected{% endif %}>{{ full }}</option>
+            <option value="{{ full }}" data-tabla="{{ nombre }}" {% if columna_filtro == full %}selected{% endif %}>{{ full }}</option>
             {% endfor %}
         {% endfor %}
     </select>
 
-    <label for="operador">Operador</label>
+    <label for="operador"><strong>Operador</strong></label>
     <select id="operador" name="operador">
         {% for op in operadores %}
         <option value="{{ op }}" {% if operador_sel == op %}selected{% endif %}>{{ op }}</option>
         {% endfor %}
     </select>
 
-    <label for="valor">Valor</label>
+    <label for="valor"><strong>Valor</strong></label>
     <input type="text" id="valor" name="valor" value="{{ valor_filtro or '' }}">
 
-    <button type="submit">Ejecutar consulta</button>
+    <button type="submit" style="margin-top: 0.5rem;">Ejecutar consulta</button>
 </form>
 
 {% if resultados is not none %}
@@ -67,7 +127,7 @@
         {% for fila in resultados %}
         <tr>
             {% for celda in fila %}
-            <td>{{ celda }}</td>
+            <td>{{ celda if celda is not none else '' }}</td>
             {% endfor %}
         </tr>
         {% endfor %}
@@ -81,13 +141,62 @@ function actualizarColumnas() {
         document.querySelectorAll(".tabla-check:checked")
     ).map(cb => cb.value);
 
+    // Filtrar checklist de columnas a mostrar
     document.querySelectorAll(".columna-item").forEach(function (item) {
-        item.style.display = tablasElegidas.includes(item.dataset.tabla) ? "block" : "none";
+        const visible = tablasElegidas.includes(item.dataset.tabla);
+        item.style.display = visible ? "block" : "none";
+    });
+
+    // Filtrar checklist de agrupar_por
+    document.querySelectorAll(".agrupar-item").forEach(function (item) {
+        const visible = tablasElegidas.includes(item.dataset.tabla);
+        item.style.display = visible ? "block" : "none";
+    });
+
+    // Filtrar opciones en el select de filtro WHERE
+    document.querySelectorAll("#columna_filtro option[data-tabla]").forEach(function (opt) {
+        opt.hidden = !tablasElegidas.includes(opt.dataset.tabla);
+    });
+
+    // Filtrar opciones en selects de funciones agregadas
+    document.querySelectorAll(".col-agregada-select option[data-tabla]").forEach(function (opt) {
+        opt.hidden = !tablasElegidas.includes(opt.dataset.tabla);
     });
 }
+
 document.querySelectorAll(".tabla-check").forEach(function (cb) {
     cb.addEventListener("change", actualizarColumnas);
 });
+
+// Agregar nueva fila de función agregada
+document.getElementById("btn-agregar-agregado").addEventListener("click", function () {
+    const container = document.getElementById("agregados-container");
+    const filas = container.querySelectorAll(".fila-agregado");
+    if (filas.length > 0) {
+        const nuevaFila = filas[0].cloneNode(true);
+        nuevaFila.querySelector(".fn-agregada-select").value = "";
+        nuevaFila.querySelector(".col-agregada-select").value = "*";
+        container.appendChild(nuevaFila);
+        actualizarColumnas();
+    }
+});
+
+// Eliminar fila de función agregada (delegación de eventos)
+document.getElementById("agregados-container").addEventListener("click", function (e) {
+    if (e.target && e.target.classList.contains("btn-quitar-agregado")) {
+        const container = document.getElementById("agregados-container");
+        const filas = container.querySelectorAll(".fila-agregado");
+        if (filas.length > 1) {
+            e.target.closest(".fila-agregado").remove();
+        } else {
+            // Si es la única fila, limpiar selección
+            const fila = filas[0];
+            fila.querySelector(".fn-agregada-select").value = "";
+            fila.querySelector(".col-agregada-select").value = "*";
+        }
+    }
+});
+
 document.addEventListener("DOMContentLoaded", actualizarColumnas);
 </script>
 {% endblock %}

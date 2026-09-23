@@ -66,6 +66,15 @@ OPERADORES = {
     "LIKE": "LIKE",
 }
 
+FUNCIONES_AGREGADAS = {
+    "COUNT": "COUNT",
+    "SUM": "SUM",
+    "AVG": "AVG",
+    "MIN": "MIN",
+    "MAX": "MAX",
+}
+
+
 
 # ---------------------------------------------------------------
 # Decoradores de autenticación
@@ -586,6 +595,8 @@ def generar_consulta():
     columna_filtro = None
     operador_sel = None
     valor_filtro = ""
+    agregados_sel = []
+    agrupar_sel = []
 
     if request.method == "POST":
         tablas_sel = request.form.getlist("tablas")
@@ -593,6 +604,9 @@ def generar_consulta():
         columna_filtro = request.form.get("columna_filtro") or None
         operador_sel = request.form.get("operador")
         valor_filtro = request.form.get("valor", "")
+        agrupar_sel = request.form.getlist("agrupar_por")
+        fns_agregadas = request.form.getlist("fn_agregada")
+        cols_agregadas = request.form.getlist("col_agregada")
 
         # Validar tablas
         tablas_sel = [t for t in tablas_sel if t in TABLAS_CONSULTA]
@@ -613,25 +627,90 @@ def generar_consulta():
             )
             return redirect(url_for("generar_consulta"))
 
-        # Resolver columnas seleccionadas
+        # Resolver funciones agregadas seleccionadas
+        agregados_validos = []
+        agregados_sel = []
+        for fn, col in zip(fns_agregadas, cols_agregadas):
+            fn = fn.strip().upper()
+            col = col.strip()
+            if fn not in FUNCIONES_AGREGADAS:
+                continue
+            if col == "*":
+                if fn == "COUNT":
+                    agregados_validos.append((fn, None, "*"))
+                    agregados_sel.append({"fn": fn, "col": "*"})
+            elif "." in col:
+                t, c = col.split(".", 1)
+                if t in tablas_sel and c in TABLAS_CONSULTA[t]["columnas"]:
+                    agregados_validos.append((fn, t, c))
+                    agregados_sel.append({"fn": fn, "col": col})
+
+        # Resolver agrupamiento (GROUP BY)
+        agrupar_validos = []
+        for c in agrupar_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in agrupar_validos:
+                    agrupar_validos.append((t, col))
+
+        # Resolver columnas seleccionadas para mostrar
         columnas_validas = []
         for c in columnas_sel:
             if "." not in c:
                 continue
             t, col = c.split(".", 1)
             if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
-                columnas_validas.append((t, col))
-
-        if not columnas_validas:
-            for t in tablas_sel:
-                for col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in columnas_validas:
                     columnas_validas.append((t, col))
 
-        # SELECT con alias "tabla.columna"
-        select_parts = [
-            f"{alias[t]}.`{col}` AS `{t}.{col}`" for t, col in columnas_validas
-        ]
-        columnas_resultado = [f"{t}.{col}" for t, col in columnas_validas]
+        # Manejo de columnas regulares según presencia de agregados y GROUP BY
+        if agregados_validos or agrupar_validos:
+            # Si no seleccionó columnas normales pero sí agrupó, incluir las de agrupamiento en el SELECT
+            if not columnas_validas and agrupar_validos:
+                columnas_validas = list(agrupar_validos)
+            # Asegurar compatibilidad estricta con ONLY_FULL_GROUP_BY de MySQL:
+            # Toda columna regular seleccionada se agrega a GROUP BY
+            for col_item in columnas_validas:
+                if col_item not in agrupar_validos:
+                    agrupar_validos.append(col_item)
+            # Y toda columna en GROUP BY debe figurar en el SELECT
+            for col_item in agrupar_validos:
+                if col_item not in columnas_validas:
+                    columnas_validas.append(col_item)
+        else:
+            # Consulta normal: si no se seleccionaron columnas, mostrar todas las de las tablas elegidas
+            if not columnas_validas:
+                for t in tablas_sel:
+                    for col in TABLAS_CONSULTA[t]["columnas"]:
+                        columnas_validas.append((t, col))
+
+        # Construcción del SELECT
+        select_parts = []
+        columnas_resultado = []
+
+        # 1. Columnas normales / agrupadas
+        for t, col in columnas_validas:
+            select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+            columnas_resultado.append(f"{t}.{col}")
+
+        # 2. Funciones agregadas
+        for fn, t, col in agregados_validos:
+            if col == "*":
+                expr = f"{fn}(*)"
+                as_name = f"{fn}(*)"
+            else:
+                expr = f"{fn}({alias[t]}.`{col}`)"
+                as_name = f"{fn}({t}.{col})"
+            select_parts.append(f"{expr} AS `{as_name}`")
+            columnas_resultado.append(as_name)
+
+        if not select_parts:
+            for t in tablas_sel:
+                for col in TABLAS_CONSULTA[t]["columnas"]:
+                    select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+                    columnas_resultado.append(f"{t}.{col}")
 
         # FROM + JOINs
         sql = (
@@ -661,18 +740,38 @@ def generar_consulta():
                 sql += f" WHERE {alias[t]}.`{col}` {operador_sql} :valor"
                 params["valor"] = valor_final
 
+        # GROUP BY
+        if agrupar_validos:
+            group_parts = [f"{alias[t]}.`{col}`" for t, col in agrupar_validos]
+            sql += f" GROUP BY {', '.join(group_parts)}"
+
         try:
             filas = db.session.execute(text(sql), params).fetchall()
             resultados = [list(f) for f in filas]
         except Exception as e:
             db.session.rollback()
             flash(f"Error al ejecutar la consulta: {e}", "danger")
-            return redirect(url_for("generar_consulta"))
+            return render_template(
+                "consulta.html",
+                tablas=TABLAS_CONSULTA,
+                operadores=OPERADORES,
+                funciones_agregadas=FUNCIONES_AGREGADAS,
+                resultados=None,
+                columnas_resultado=[],
+                tablas_sel=tablas_sel,
+                columnas_sel=columnas_sel,
+                columna_filtro=columna_filtro,
+                operador_sel=operador_sel,
+                valor_filtro=valor_filtro,
+                agregados_sel=agregados_sel,
+                agrupar_sel=agrupar_sel,
+            )
 
     return render_template(
         "consulta.html",
         tablas=TABLAS_CONSULTA,
         operadores=OPERADORES,
+        funciones_agregadas=FUNCIONES_AGREGADAS,
         resultados=resultados,
         columnas_resultado=columnas_resultado,
         tablas_sel=tablas_sel,
@@ -680,6 +779,8 @@ def generar_consulta():
         columna_filtro=columna_filtro,
         operador_sel=operador_sel,
         valor_filtro=valor_filtro,
+        agregados_sel=agregados_sel,
+        agrupar_sel=agrupar_sel,
     )
 
 
