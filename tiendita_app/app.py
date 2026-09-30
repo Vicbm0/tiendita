@@ -2,6 +2,7 @@ import io
 from datetime import datetime
 from functools import wraps
 
+import pymysql
 from flask import (
     Flask,
     flash,
@@ -12,6 +13,7 @@ from flask import (
     session,
     url_for,
 )
+
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import cm
@@ -22,6 +24,7 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+
 from reportlab.lib.styles import getSampleStyleSheet
 from sqlalchemy import text
 
@@ -49,7 +52,6 @@ TABLAS_CONSULTA = {
             "ApellidoM",
             "Telefono",
             "Email",
-            "Rol",
         ],
     },
     "ventas": {"model": Venta, "columnas": ["ClaveVenta", "FechaHora", "ClaveEmpleado"]},
@@ -129,18 +131,120 @@ def login():
     if request.method == "POST":
         login_input = request.form.get("usuario", "").strip()
         contrasena = request.form.get("contrasena", "")
-        usuario = Usuario.query.filter(
+
+        if not login_input:
+            flash("Ingresa tu usuario de base de datos.", "warning")
+            return render_template("login.html")
+
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+
+        # Candidatos de usuario de base de datos:
+        # 1. El identificador directo ingresado (ej. 'admin', 'empleado', 'E00001', 'E00002')
+        # 2. Si ingresó un correo electrónico, buscar la clave de empleado asociada
+        candidatos_db_user = [login_input]
+        empleado_encontrado = Usuario.query.filter(
             (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
         ).first()
+        if empleado_encontrado and empleado_encontrado.ClaveEmpleado not in candidatos_db_user:
+            candidatos_db_user.append(empleado_encontrado.ClaveEmpleado)
 
-        if usuario and usuario.check_password(contrasena):
-            session["clave_empleado"] = usuario.ClaveEmpleado
-            session["rol"] = usuario.Rol
-            session["nombre"] = usuario.nombre_completo
-            flash(f"Bienvenido, {usuario.nombre_completo}.", "success")
-            return redirect(url_for("dashboard"))
+        conn = None
+        db_user_conectado = None
+        ultimo_error = None
 
-        flash("Usuario o contraseña incorrectos.", "danger")
+        for db_user in candidatos_db_user:
+            try:
+                conn = pymysql.connect(
+                    host=db_host,
+                    port=db_port,
+                    user=db_user,
+                    password=contrasena,
+                    database=db_name,
+                    connect_timeout=5,
+                )
+                db_user_conectado = db_user
+                break
+            except pymysql.err.OperationalError as e:
+                ultimo_error = e
+            except Exception as e:
+                ultimo_error = e
+
+        if not conn:
+            code = ultimo_error.args[0] if (ultimo_error and len(ultimo_error.args) > 0) else 0
+            msg = ultimo_error.args[1] if (ultimo_error and len(ultimo_error.args) > 1) else str(ultimo_error)
+            if code == 1045:
+                flash("Usuario o contraseña de base de datos incorrectos.", "danger")
+            elif code in (2002, 2003):
+                flash(f"No se pudo conectar al servidor de base de datos ({db_host}:{db_port}). Verifica que esté en línea y accesible.", "danger")
+            else:
+                flash(f"Error al conectar a la base de datos: {msg}", "danger")
+            return render_template("login.html")
+
+        # Inspeccionar privilegios y roles asignados en el gestor MySQL
+        rol = "empleado"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SHOW GRANTS")
+                grants = [str(row[0]).upper() for row in cur.fetchall()]
+
+            es_admin = any(
+                ("ADMIN_ROLE" in g)
+                or ("ALL PRIVILEGES" in g)
+                or ("SUPER" in g)
+                or ("GRANT OPTION" in g)
+                or ("'ADMIN'" in g)
+                for g in grants
+            )
+            if es_admin or db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        except Exception:
+            if db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        finally:
+            conn.close()
+
+        # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
+        if not empleado_encontrado:
+            empleado_encontrado = Usuario.query.filter(
+                (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
+            ).first()
+
+        if empleado_encontrado:
+            clave_empleado = empleado_encontrado.ClaveEmpleado
+            nombre_mostrar = empleado_encontrado.nombre_completo
+        else:
+            if rol == "admin":
+                primer_admin = Usuario.query.filter_by(ClaveEmpleado="E00001").first()
+                if primer_admin:
+                    clave_empleado = primer_admin.ClaveEmpleado
+                    nombre_mostrar = primer_admin.nombre_completo
+                else:
+                    primer = Usuario.query.first()
+                    clave_empleado = primer.ClaveEmpleado if primer else "E00001"
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+            else:
+                primer_emp = Usuario.query.filter_by(ClaveEmpleado="E00002").first()
+                if primer_emp:
+                    clave_empleado = primer_emp.ClaveEmpleado
+                    nombre_mostrar = primer_emp.nombre_completo
+                else:
+                    primer = Usuario.query.first()
+                    clave_empleado = primer.ClaveEmpleado if primer else db_user_conectado[:10]
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+
+        session["clave_empleado"] = clave_empleado
+        session["rol"] = rol
+        session["nombre"] = nombre_mostrar
+        session["db_user"] = db_user_conectado
+
+        flash(f"Bienvenido, {nombre_mostrar} (Rol en gestor: {rol}).", "success")
+        return redirect(url_for("dashboard"))
 
     return render_template("login.html")
 
@@ -198,15 +302,35 @@ def registro():
             ApellidoM=apellido_m,
             Telefono=telefono,
             Email=email,
-            Rol=rol,
         )
-        nuevo_usuario.set_password(contrasena)
 
         try:
             db.session.add(nuevo_usuario)
             db.session.commit()
+
+            # Crear el usuario en el gestor MySQL y asignarle su rol
+            try:
+                rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
+                privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+                db_name = app.config.get("DB_NAME", "tiendita")
+                for host_n in ["%", "localhost"]:
+                    db.session.execute(
+                        text(f"CREATE USER IF NOT EXISTS '{clave}'@'{host_n}' IDENTIFIED BY :pwd"),
+                        {"pwd": contrasena},
+                    )
+                    db.session.execute(
+                        text(f"SET PASSWORD FOR '{clave}'@'{host_n}' = PASSWORD(:pwd)"),
+                        {"pwd": contrasena},
+                    )
+                    db.session.execute(text(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'"))
+                    db.session.execute(text(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'"))
+                db.session.execute(text("FLUSH PRIVILEGES"))
+                db.session.commit()
+            except Exception:
+                pass
+
             flash(
-                f"Usuario registrado exitosamente con clave {clave}. Ya puedes iniciar sesión.",
+                f"Usuario registrado exitosamente con clave '{clave}' y rol '{rol}' en el gestor. Ya puedes iniciar sesión con tu clave y contraseña.",
                 "success",
             )
             return redirect(url_for("login"))

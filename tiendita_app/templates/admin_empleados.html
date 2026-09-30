@@ -15,7 +15,7 @@
             <th>Nombre</th>
             <th>Teléfono</th>
             <th>Email</th>
-            <th>Rol</th>
+            <th>Rol en Gestor</th>
         </tr>
     </thead>
     <tbody>
@@ -25,7 +25,7 @@
             <td>{{ e.nombre_completo }}</td>
             <td>{{ e.Telefono }}</td>
             <td>{{ e.Email or '—' }}</td>
-            <td>{{ e.Rol }}</td>
+            <td>Gestor (MySQL)</td>
         </tr>
         {% endfor %}
     </tbody>
