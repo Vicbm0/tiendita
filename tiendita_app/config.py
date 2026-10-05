@@ -13,23 +13,19 @@ if os.path.exists(_env_path):
 
 
 class Config:
-    # Ajustar usuario, contraseña, host y puerto según el entorno (local o servidor externo).
-    DB_USER = os.environ.get("DB_USER", "root")
+    # Las credenciales están vacías por defecto; se llenan dinámicamente al hacer login.
+    # Para pre-configurar el servidor, define las variables de entorno en .env
+    DB_USER = os.environ.get("DB_USER", "")
     DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
-    # Para conectar a un servidor externo, configurar DB_HOST con la IP o dominio remoto (ej. "192.168.1.100")
     DB_HOST = os.environ.get("DB_HOST", "localhost")
     DB_PORT = int(os.environ.get("DB_PORT", "3306"))
     DB_NAME = os.environ.get("DB_NAME", "tiendita")
 
-    _encoded_password = quote_plus(DB_PASSWORD) if DB_PASSWORD else ""
-    _user_pass = f"{DB_USER}:{_encoded_password}" if _encoded_password else DB_USER
-
-    SQLALCHEMY_DATABASE_URI = (
-        f"mysql+pymysql://{_user_pass}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
-    )
+    # URI placeholder: SQLite en memoria para que Flask-SQLAlchemy inicie sin credenciales.
+    # Se reemplaza en tiempo de ejecución justo después del login exitoso.
+    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SECRET_KEY = os.environ.get("SECRET_KEY", "cambia-esta-llave-en-produccion")
 
     # Umbral para marcar un producto como stock bajo en el panel de admin.
     STOCK_BAJO_UMBRAL = int(os.environ.get("STOCK_BAJO_UMBRAL", "5"))
-

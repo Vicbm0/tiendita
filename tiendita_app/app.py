@@ -1,6 +1,7 @@
 import io
 from datetime import datetime
 from functools import wraps
+from urllib.parse import quote_plus
 
 import pymysql
 from flask import (
@@ -26,7 +27,7 @@ from reportlab.platypus import (
 )
 
 from reportlab.lib.styles import getSampleStyleSheet
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 from config import Config
 from models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
@@ -76,6 +77,37 @@ FUNCIONES_AGREGADAS = {
     "MAX": "MAX",
 }
 
+
+
+# ---------------------------------------------------------------
+# Función auxiliar: reconstruir el engine de SQLAlchemy con las
+# credenciales que el usuario ingresó en el formulario de login.
+# ---------------------------------------------------------------
+def _reconstruir_engine(host, port, db_name, user, password):
+    """Reemplaza el engine activo de SQLAlchemy con uno nuevo.
+
+    Debe llamarse después de verificar las credenciales con pymysql,
+    antes de realizar cualquier query ORM en la sesión del usuario.
+    """
+    encoded_pwd = quote_plus(password) if password else ""
+    user_pass = f"{user}:{encoded_pwd}" if encoded_pwd else user
+    nueva_uri = f"mysql+pymysql://{user_pass}@{host}:{port}/{db_name}"
+
+    # Cerrar la sesión actual para desligar cualquier transacción pendiente
+    db.session.remove()
+
+    # Reemplazar el engine en la extensión de Flask-SQLAlchemy
+    nuevo_engine = create_engine(nueva_uri, pool_pre_ping=True)
+    db.engine.dispose()
+    app.extensions["sqlalchemy"].engines[None] = nuevo_engine
+
+    # Mantener app.config sincronizado (útil para el módulo de registro)
+    app.config["SQLALCHEMY_DATABASE_URI"] = nueva_uri
+    app.config["DB_HOST"] = host
+    app.config["DB_PORT"] = port
+    app.config["DB_NAME"] = db_name
+    app.config["DB_USER"] = user
+    app.config["DB_PASSWORD"] = password
 
 
 # ---------------------------------------------------------------
@@ -144,11 +176,6 @@ def login():
         # 1. El identificador directo ingresado (ej. 'admin', 'empleado', 'E00001', 'E00002')
         # 2. Si ingresó un correo electrónico, buscar la clave de empleado asociada
         candidatos_db_user = [login_input]
-        empleado_encontrado = Usuario.query.filter(
-            (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
-        ).first()
-        if empleado_encontrado and empleado_encontrado.ClaveEmpleado not in candidatos_db_user:
-            candidatos_db_user.append(empleado_encontrado.ClaveEmpleado)
 
         conn = None
         db_user_conectado = None
@@ -209,32 +236,62 @@ def login():
         finally:
             conn.close()
 
+        # Reconstruir el engine de SQLAlchemy con las credenciales del login
+        # para que el ORM use la misma conexión autenticada.
+        try:
+            _reconstruir_engine(db_host, db_port, db_name, db_user_conectado, contrasena)
+            orm_disponible = True
+        except Exception as e_engine:
+            # Si el engine no se puede construir (ej. plugin de auth no soportado),
+            # continuamos en modo degradado: la sesión Flask funciona pero sin ORM.
+            orm_disponible = False
+
         # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
-        if not empleado_encontrado:
-            empleado_encontrado = Usuario.query.filter(
-                (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
-            ).first()
+        empleado_encontrado = None
+        if orm_disponible:
+            try:
+                empleado_encontrado = Usuario.query.filter(
+                    (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
+                ).first()
+                if not empleado_encontrado:
+                    empleado_encontrado = Usuario.query.filter(
+                        (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
+                    ).first()
+            except Exception:
+                empleado_encontrado = None
 
         if empleado_encontrado:
             clave_empleado = empleado_encontrado.ClaveEmpleado
             nombre_mostrar = empleado_encontrado.nombre_completo
         else:
             if rol == "admin":
-                primer_admin = Usuario.query.filter_by(ClaveEmpleado="E00001").first()
+                try:
+                    primer_admin = Usuario.query.filter_by(ClaveEmpleado="E00001").first() if orm_disponible else None
+                except Exception:
+                    primer_admin = None
                 if primer_admin:
                     clave_empleado = primer_admin.ClaveEmpleado
                     nombre_mostrar = primer_admin.nombre_completo
                 else:
-                    primer = Usuario.query.first()
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
                     clave_empleado = primer.ClaveEmpleado if primer else "E00001"
                     nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
             else:
-                primer_emp = Usuario.query.filter_by(ClaveEmpleado="E00002").first()
+                try:
+                    primer_emp = Usuario.query.filter_by(ClaveEmpleado="E00002").first() if orm_disponible else None
+                except Exception:
+                    primer_emp = None
                 if primer_emp:
                     clave_empleado = primer_emp.ClaveEmpleado
                     nombre_mostrar = primer_emp.nombre_completo
                 else:
-                    primer = Usuario.query.first()
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
                     clave_empleado = primer.ClaveEmpleado if primer else db_user_conectado[:10]
                     nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
 
