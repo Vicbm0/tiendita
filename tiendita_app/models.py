@@ -1,7 +1,6 @@
 from datetime import datetime
 
 from flask_sqlalchemy import SQLAlchemy
-from werkzeug.security import check_password_hash, generate_password_hash
 
 db = SQLAlchemy()
 
@@ -16,16 +15,8 @@ class Usuario(db.Model):
     ApellidoM = db.Column(db.String(30))
     Telefono = db.Column(db.String(15), nullable=False)
     Email = db.Column(db.String(100))
-    Contrasena = db.Column(db.String(255), nullable=False)
-    Rol = db.Column(db.String(10), nullable=False, default="empleado")
 
     ventas = db.relationship("Venta", backref="empleado", lazy=True)
-
-    def set_password(self, plain_password):
-        self.Contrasena = generate_password_hash(plain_password)
-
-    def check_password(self, plain_password):
-        return check_password_hash(self.Contrasena, plain_password)
 
     @property
     def nombre_completo(self):
@@ -33,8 +24,22 @@ class Usuario(db.Model):
         return " ".join(p for p in partes if p)
 
     @property
+    def Rol(self):
+        # En el nuevo esquema los roles se gestionan directamente en MySQL
+        return getattr(self, "_rol", "gestor")
+
+    @property
     def is_admin(self):
         return self.Rol == "admin"
+
+    def check_password(self, plain_password):
+        # La autenticación se delega al gestor MySQL; método de compatibilidad
+        return True
+
+    def set_password(self, plain_password):
+        pass
+
+
 
 
 class Producto(db.Model):

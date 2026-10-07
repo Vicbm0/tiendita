@@ -1,7 +1,9 @@
 import io
 from datetime import datetime
 from functools import wraps
+from urllib.parse import quote_plus
 
+import pymysql
 from flask import (
     Flask,
     flash,
@@ -12,6 +14,7 @@ from flask import (
     session,
     url_for,
 )
+
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import cm
@@ -22,8 +25,9 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+
 from reportlab.lib.styles import getSampleStyleSheet
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 from config import Config
 from models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
@@ -49,7 +53,6 @@ TABLAS_CONSULTA = {
             "ApellidoM",
             "Telefono",
             "Email",
-            "Rol",
         ],
     },
     "ventas": {"model": Venta, "columnas": ["ClaveVenta", "FechaHora", "ClaveEmpleado"]},
@@ -65,6 +68,46 @@ OPERADORES = {
     "<=": "<=",
     "LIKE": "LIKE",
 }
+
+FUNCIONES_AGREGADAS = {
+    "COUNT": "COUNT",
+    "SUM": "SUM",
+    "AVG": "AVG",
+    "MIN": "MIN",
+    "MAX": "MAX",
+}
+
+
+
+# ---------------------------------------------------------------
+# Función auxiliar: reconstruir el engine de SQLAlchemy con las
+# credenciales que el usuario ingresó en el formulario de login.
+# ---------------------------------------------------------------
+def _reconstruir_engine(host, port, db_name, user, password):
+    """Reemplaza el engine activo de SQLAlchemy con uno nuevo.
+
+    Debe llamarse después de verificar las credenciales con pymysql,
+    antes de realizar cualquier query ORM en la sesión del usuario.
+    """
+    encoded_pwd = quote_plus(password) if password else ""
+    user_pass = f"{user}:{encoded_pwd}" if encoded_pwd else user
+    nueva_uri = f"mysql+pymysql://{user_pass}@{host}:{port}/{db_name}"
+
+    # Cerrar la sesión actual para desligar cualquier transacción pendiente
+    db.session.remove()
+
+    # Reemplazar el engine en la extensión de Flask-SQLAlchemy
+    nuevo_engine = create_engine(nueva_uri, pool_pre_ping=True)
+    db.engine.dispose()
+    app.extensions["sqlalchemy"].engines[None] = nuevo_engine
+
+    # Mantener app.config sincronizado (útil para el módulo de registro)
+    app.config["SQLALCHEMY_DATABASE_URI"] = nueva_uri
+    app.config["DB_HOST"] = host
+    app.config["DB_PORT"] = port
+    app.config["DB_NAME"] = db_name
+    app.config["DB_USER"] = user
+    app.config["DB_PASSWORD"] = password
 
 
 # ---------------------------------------------------------------
@@ -120,23 +163,152 @@ def login():
     if request.method == "POST":
         login_input = request.form.get("usuario", "").strip()
         contrasena = request.form.get("contrasena", "")
-        usuario = Usuario.query.filter(
-            (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
-        ).first()
 
-        if usuario and usuario.check_password(contrasena):
-            session["clave_empleado"] = usuario.ClaveEmpleado
-            session["rol"] = usuario.Rol
-            session["nombre"] = usuario.nombre_completo
-            flash(f"Bienvenido, {usuario.nombre_completo}.", "success")
-            return redirect(url_for("dashboard"))
+        if not login_input:
+            flash("Ingresa tu usuario de base de datos.", "warning")
+            return render_template("login.html")
 
-        flash("Usuario o contraseña incorrectos.", "danger")
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+
+        # Candidatos de usuario de base de datos:
+        # 1. El identificador directo ingresado (ej. 'admin', 'empleado', 'E00001', 'E00002')
+        # 2. Si ingresó un correo electrónico, buscar la clave de empleado asociada
+        candidatos_db_user = [login_input]
+
+        conn = None
+        db_user_conectado = None
+        ultimo_error = None
+
+        for db_user in candidatos_db_user:
+            try:
+                conn = pymysql.connect(
+                    host=db_host,
+                    port=db_port,
+                    user=db_user,
+                    password=contrasena,
+                    database=db_name,
+                    connect_timeout=5,
+                )
+                db_user_conectado = db_user
+                break
+            except pymysql.err.OperationalError as e:
+                ultimo_error = e
+            except Exception as e:
+                ultimo_error = e
+
+        if not conn:
+            code = ultimo_error.args[0] if (ultimo_error and len(ultimo_error.args) > 0) else 0
+            msg = ultimo_error.args[1] if (ultimo_error and len(ultimo_error.args) > 1) else str(ultimo_error)
+            if code == 1045:
+                flash("Usuario o contraseña de base de datos incorrectos.", "danger")
+            elif code in (2002, 2003):
+                flash(f"No se pudo conectar al servidor de base de datos ({db_host}:{db_port}). Verifica que esté en línea y accesible.", "danger")
+            else:
+                flash(f"Error al conectar a la base de datos: {msg}", "danger")
+            return render_template("login.html")
+
+        # Inspeccionar privilegios y roles asignados en el gestor MySQL
+        rol = "empleado"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SHOW GRANTS")
+                grants = [str(row[0]).upper() for row in cur.fetchall()]
+
+            es_admin = any(
+                ("ADMIN_ROLE" in g)
+                or ("ALL PRIVILEGES" in g)
+                or ("SUPER" in g)
+                or ("GRANT OPTION" in g)
+                or ("'ADMIN'" in g)
+                for g in grants
+            )
+            if es_admin or db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        except Exception:
+            if db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        finally:
+            conn.close()
+
+        # Reconstruir el engine de SQLAlchemy con las credenciales del login
+        # para que el ORM use la misma conexión autenticada.
+        try:
+            _reconstruir_engine(db_host, db_port, db_name, db_user_conectado, contrasena)
+            orm_disponible = True
+        except Exception as e_engine:
+            # Si el engine no se puede construir (ej. plugin de auth no soportado),
+            # continuamos en modo degradado: la sesión Flask funciona pero sin ORM.
+            orm_disponible = False
+
+        # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
+        empleado_encontrado = None
+        if orm_disponible:
+            try:
+                empleado_encontrado = Usuario.query.filter(
+                    (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
+                ).first()
+                if not empleado_encontrado:
+                    empleado_encontrado = Usuario.query.filter(
+                        (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
+                    ).first()
+            except Exception:
+                empleado_encontrado = None
+
+        if empleado_encontrado:
+            clave_empleado = empleado_encontrado.ClaveEmpleado
+            nombre_mostrar = empleado_encontrado.nombre_completo
+        else:
+            if rol == "admin":
+                try:
+                    primer_admin = Usuario.query.filter_by(ClaveEmpleado="E00001").first() if orm_disponible else None
+                except Exception:
+                    primer_admin = None
+                if primer_admin:
+                    clave_empleado = primer_admin.ClaveEmpleado
+                    nombre_mostrar = primer_admin.nombre_completo
+                else:
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
+                    clave_empleado = primer.ClaveEmpleado if primer else "E00001"
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+            else:
+                try:
+                    primer_emp = Usuario.query.filter_by(ClaveEmpleado="E00002").first() if orm_disponible else None
+                except Exception:
+                    primer_emp = None
+                if primer_emp:
+                    clave_empleado = primer_emp.ClaveEmpleado
+                    nombre_mostrar = primer_emp.nombre_completo
+                else:
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
+                    clave_empleado = primer.ClaveEmpleado if primer else db_user_conectado[:10]
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+
+        session["clave_empleado"] = clave_empleado
+        session["rol"] = rol
+        session["nombre"] = nombre_mostrar
+        session["db_user"] = db_user_conectado
+
+        flash(f"Bienvenido, {nombre_mostrar} (Rol en gestor: {rol}).", "success")
+        return redirect(url_for("dashboard"))
 
     return render_template("login.html")
 
 
 @app.route("/registro", methods=["GET", "POST"])
+@login_required
+@admin_required
 def registro():
     if request.method == "POST":
         nombre1 = request.form.get("nombre1", "").strip()
@@ -189,22 +361,69 @@ def registro():
             ApellidoM=apellido_m,
             Telefono=telefono,
             Email=email,
-            Rol=rol,
         )
-        nuevo_usuario.set_password(contrasena)
 
         try:
             db.session.add(nuevo_usuario)
             db.session.commit()
-            flash(
-                f"Usuario registrado exitosamente con clave {clave}. Ya puedes iniciar sesión.",
-                "success",
-            )
-            return redirect(url_for("login"))
         except Exception as e:
             db.session.rollback()
             flash(f"Error al registrar usuario: {str(e)}", "danger")
             return render_template("registro.html", **valores_form)
+
+        # Crear el usuario en MariaDB usando una conexión directa con las
+        # credenciales del admin activo (guardadas en app.config tras el login).
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+        admin_user = app.config.get("DB_USER", "")
+        admin_pwd = app.config.get("DB_PASSWORD", "")
+
+        error_gestor = None
+        try:
+            conn_admin = pymysql.connect(
+                host=db_host,
+                port=db_port,
+                user=admin_user,
+                password=admin_pwd,
+                database=db_name,
+                connect_timeout=5,
+            )
+            rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
+            privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+            with conn_admin.cursor() as cur:
+                for host_n in ["%", "localhost"]:
+                    # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql,
+                    # de lo contrario pymysql interpreta '%' del host como formato de Python.
+                    host_esc = host_n.replace("%", "%%")
+                    cur.execute(
+                        f"CREATE USER IF NOT EXISTS '{clave}'@'{host_esc}' IDENTIFIED BY %s",
+                        (contrasena,),
+                    )
+                    cur.execute(
+                        f"SET PASSWORD FOR '{clave}'@'{host_esc}' = PASSWORD(%s)",
+                        (contrasena,),
+                    )
+                    # GRANT no lleva parámetros %s → no hace falta escapar
+                    cur.execute(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'")
+                    cur.execute(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'")
+                cur.execute("FLUSH PRIVILEGES")
+            conn_admin.commit()
+            conn_admin.close()
+        except Exception as e:
+            error_gestor = str(e)
+
+        if error_gestor:
+            flash(
+                f"Usuario '{clave}' guardado en la tabla, pero no se pudo crear en el gestor MariaDB: {error_gestor}",
+                "warning",
+            )
+        else:
+            flash(
+                f"Usuario registrado exitosamente. Clave: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
+                "success",
+            )
+        return render_template("registro.html")
 
     return render_template("registro.html")
 
@@ -535,67 +754,243 @@ def reporte_pdf():
     )
 
 
-# ---------------------------------------------------------------
-# Consultas dinámicas ("cualquier tipo de consulta")
-# ---------------------------------------------------------------
+# Relaciones de FK entre tablas (bidireccional).
+# (origen, destino): (columna_origen, columna_destino)
+RELACIONES = {
+    ("productos", "inventario"): ("SKU", "SKU"),
+    ("inventario", "productos"): ("SKU", "SKU"),
+    ("productos", "detalleventa"): ("SKU", "SKU"),
+    ("detalleventa", "productos"): ("SKU", "SKU"),
+    ("usuarios", "ventas"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "usuarios"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "detalleventa"): ("ClaveVenta", "ClaveVenta"),
+    ("detalleventa", "ventas"): ("ClaveVenta", "ClaveVenta"),
+}
+
+def encontrar_ruta_joins(tablas_sel):
+    """Devuelve los JOINs necesarios para unir todas las tablas.
+    Cada elemento es (tabla_izq, tabla_der, col_izq, col_der).
+    Devuelve None si no es posible unirlas todas."""
+    if len(tablas_sel) <= 1:
+        return []
+
+    visitadas = {tablas_sel[0]}
+    cola = [tablas_sel[0]]
+    joins = []
+
+    while cola:
+        actual = cola.pop(0)
+        for otra in tablas_sel:
+            if otra in visitadas:
+                continue
+            if (actual, otra) in RELACIONES:
+                col_a, col_b = RELACIONES[(actual, otra)]
+                joins.append((actual, otra, col_a, col_b))
+                visitadas.add(otra)
+                cola.append(otra)
+
+    if len(visitadas) != len(tablas_sel):
+        return None
+    return joins
+
+
 @app.route("/admin/consulta", methods=["GET", "POST"])
 @login_required
 @admin_required
 def generar_consulta():
     resultados = None
     columnas_resultado = []
-    tabla_sel = None
+    tablas_sel = []
     columnas_sel = []
     columna_filtro = None
     operador_sel = None
     valor_filtro = ""
+    agregados_sel = []
+    agrupar_sel = []
 
     if request.method == "POST":
-        tabla_sel = request.form.get("tabla")
+        tablas_sel = request.form.getlist("tablas")
         columnas_sel = request.form.getlist("columnas")
-        columna_filtro = request.form.get("columna_filtro")
+        columna_filtro = request.form.get("columna_filtro") or None
         operador_sel = request.form.get("operador")
         valor_filtro = request.form.get("valor", "")
+        agrupar_sel = request.form.getlist("agrupar_por")
+        fns_agregadas = request.form.getlist("fn_agregada")
+        cols_agregadas = request.form.getlist("col_agregada")
 
-        info_tabla = TABLAS_CONSULTA.get(tabla_sel)
-        if not info_tabla:
-            flash("Tabla no válida.", "danger")
+        # Validar tablas
+        tablas_sel = [t for t in tablas_sel if t in TABLAS_CONSULTA]
+        if not tablas_sel:
+            flash("Selecciona al menos una tabla.", "warning")
             return redirect(url_for("generar_consulta"))
 
-        columnas_validas = [c for c in columnas_sel if c in info_tabla["columnas"]]
-        if not columnas_validas:
-            columnas_validas = info_tabla["columnas"]
+        # Alias por tabla
+        alias = {t: f"t{i}" for i, t in enumerate(tablas_sel)}
 
-        columnas_sql = ", ".join(f"`{c}`" for c in columnas_validas)
-        sql = f"SELECT {columnas_sql} FROM `{tabla_sel}`"
+        # Resolver JOINs
+        joins = encontrar_ruta_joins(tablas_sel)
+        if joins is None:
+            flash(
+                "No se pueden unir todas las tablas seleccionadas. "
+                "Revisa que exista una relación (FK) entre ellas.",
+                "danger",
+            )
+            return redirect(url_for("generar_consulta"))
+
+        # Resolver funciones agregadas seleccionadas
+        agregados_validos = []
+        agregados_sel = []
+        for fn, col in zip(fns_agregadas, cols_agregadas):
+            fn = fn.strip().upper()
+            col = col.strip()
+            if fn not in FUNCIONES_AGREGADAS:
+                continue
+            if col == "*":
+                if fn == "COUNT":
+                    agregados_validos.append((fn, None, "*"))
+                    agregados_sel.append({"fn": fn, "col": "*"})
+            elif "." in col:
+                t, c = col.split(".", 1)
+                if t in tablas_sel and c in TABLAS_CONSULTA[t]["columnas"]:
+                    agregados_validos.append((fn, t, c))
+                    agregados_sel.append({"fn": fn, "col": col})
+
+        # Resolver agrupamiento (GROUP BY)
+        agrupar_validos = []
+        for c in agrupar_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in agrupar_validos:
+                    agrupar_validos.append((t, col))
+
+        # Resolver columnas seleccionadas para mostrar
+        columnas_validas = []
+        for c in columnas_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in columnas_validas:
+                    columnas_validas.append((t, col))
+
+        # Manejo de columnas regulares según presencia de agregados y GROUP BY
+        if agregados_validos or agrupar_validos:
+            # Si no seleccionó columnas normales pero sí agrupó, incluir las de agrupamiento en el SELECT
+            if not columnas_validas and agrupar_validos:
+                columnas_validas = list(agrupar_validos)
+            # Asegurar compatibilidad estricta con ONLY_FULL_GROUP_BY de MySQL:
+            # Toda columna regular seleccionada se agrega a GROUP BY
+            for col_item in columnas_validas:
+                if col_item not in agrupar_validos:
+                    agrupar_validos.append(col_item)
+            # Y toda columna en GROUP BY debe figurar en el SELECT
+            for col_item in agrupar_validos:
+                if col_item not in columnas_validas:
+                    columnas_validas.append(col_item)
+        else:
+            # Consulta normal: si no se seleccionaron columnas, mostrar todas las de las tablas elegidas
+            if not columnas_validas:
+                for t in tablas_sel:
+                    for col in TABLAS_CONSULTA[t]["columnas"]:
+                        columnas_validas.append((t, col))
+
+        # Construcción del SELECT
+        select_parts = []
+        columnas_resultado = []
+
+        # 1. Columnas normales / agrupadas
+        for t, col in columnas_validas:
+            select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+            columnas_resultado.append(f"{t}.{col}")
+
+        # 2. Funciones agregadas
+        for fn, t, col in agregados_validos:
+            if col == "*":
+                expr = f"{fn}(*)"
+                as_name = f"{fn}(*)"
+            else:
+                expr = f"{fn}({alias[t]}.`{col}`)"
+                as_name = f"{fn}({t}.{col})"
+            select_parts.append(f"{expr} AS `{as_name}`")
+            columnas_resultado.append(as_name)
+
+        if not select_parts:
+            for t in tablas_sel:
+                for col in TABLAS_CONSULTA[t]["columnas"]:
+                    select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+                    columnas_resultado.append(f"{t}.{col}")
+
+        # FROM + JOINs
+        sql = (
+            f"SELECT {', '.join(select_parts)} "
+            f"FROM `{tablas_sel[0]}` AS {alias[tablas_sel[0]]}"
+        )
+        for t1, t2, col1, col2 in joins:
+            sql += (
+                f" JOIN `{t2}` AS {alias[t2]} "
+                f"ON {alias[t1]}.`{col1}` = {alias[t2]}.`{col2}`"
+            )
+
+        # WHERE parametrizado
         params = {}
-
         if (
             columna_filtro
-            and columna_filtro in info_tabla["columnas"]
+            and "." in columna_filtro
             and operador_sel in OPERADORES
             and valor_filtro != ""
         ):
-            operador_sql = OPERADORES[operador_sel]
-            valor_final = f"%{valor_filtro}%" if operador_sel == "LIKE" else valor_filtro
-            sql += f" WHERE `{columna_filtro}` {operador_sql} :valor"
-            params["valor"] = valor_final
+            t, col = columna_filtro.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                operador_sql = OPERADORES[operador_sel]
+                valor_final = (
+                    f"%{valor_filtro}%" if operador_sel == "LIKE" else valor_filtro
+                )
+                sql += f" WHERE {alias[t]}.`{col}` {operador_sql} :valor"
+                params["valor"] = valor_final
 
-        filas = db.session.execute(text(sql), params).fetchall()
-        columnas_resultado = columnas_validas
-        resultados = [list(fila) for fila in filas]
+        # GROUP BY
+        if agrupar_validos:
+            group_parts = [f"{alias[t]}.`{col}`" for t, col in agrupar_validos]
+            sql += f" GROUP BY {', '.join(group_parts)}"
+
+        try:
+            filas = db.session.execute(text(sql), params).fetchall()
+            resultados = [list(f) for f in filas]
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Error al ejecutar la consulta: {e}", "danger")
+            return render_template(
+                "consulta.html",
+                tablas=TABLAS_CONSULTA,
+                operadores=OPERADORES,
+                funciones_agregadas=FUNCIONES_AGREGADAS,
+                resultados=None,
+                columnas_resultado=[],
+                tablas_sel=tablas_sel,
+                columnas_sel=columnas_sel,
+                columna_filtro=columna_filtro,
+                operador_sel=operador_sel,
+                valor_filtro=valor_filtro,
+                agregados_sel=agregados_sel,
+                agrupar_sel=agrupar_sel,
+            )
 
     return render_template(
         "consulta.html",
         tablas=TABLAS_CONSULTA,
         operadores=OPERADORES,
+        funciones_agregadas=FUNCIONES_AGREGADAS,
         resultados=resultados,
         columnas_resultado=columnas_resultado,
-        tabla_sel=tabla_sel,
+        tablas_sel=tablas_sel,
         columnas_sel=columnas_sel,
         columna_filtro=columna_filtro,
         operador_sel=operador_sel,
         valor_filtro=valor_filtro,
+        agregados_sel=agregados_sel,
+        agrupar_sel=agrupar_sel,
     )
 
 
