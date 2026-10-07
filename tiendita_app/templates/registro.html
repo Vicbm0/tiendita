@@ -34,11 +34,10 @@
                 <input type="tel" id="telefono" name="telefono" value="{{ telefono or '' }}" required maxlength="15" placeholder="ej. 5512345678">
             </div>
             <div class="form-group">
-                <label for="rol">Rol *</label>
-                <select id="rol" name="rol" required>
-                    <option value="empleado" {% if rol == 'empleado' or not rol %}selected{% endif %}>Empleado</option>
-                    <option value="admin" {% if rol == 'admin' %}selected{% endif %}>Administrador</option>
-                </select>
+                <label>Rol</label>
+                <input type="text" value="Empleado" disabled>
+                <input type="hidden" name="rol" value="empleado">
+                <small class="text-muted">Los nuevos usuarios siempre se registran como empleados.</small>
             </div>
         </div>
 
@@ -66,4 +65,3 @@
     </div>
 </div>
 {% endblock %}
-

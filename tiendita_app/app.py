@@ -78,7 +78,6 @@ FUNCIONES_AGREGADAS = {
 }
 
 
-
 # ---------------------------------------------------------------
 # Función auxiliar: reconstruir el engine de SQLAlchemy con las
 # credenciales que el usuario ingresó en el formulario de login.
@@ -317,9 +316,13 @@ def registro():
         apellido_m = request.form.get("apellido_m", "").strip() or None
         telefono = request.form.get("telefono", "").strip()
         email = request.form.get("email", "").strip().lower()
-        rol = request.form.get("rol", "empleado").strip().lower()
         contrasena = request.form.get("contrasena", "")
         confirmar_contrasena = request.form.get("confirmar_contrasena", "")
+
+        # El administrador solo puede registrar empleados.
+        # Se ignora cualquier valor de 'rol' enviado desde el formulario
+        # (aunque un usuario malintencionado lo modifique en el navegador).
+        rol = "empleado"
 
         valores_form = {
             "nombre1": nombre1,
@@ -343,9 +346,6 @@ def registro():
         if len(contrasena) < 6:
             flash("La contraseña debe tener al menos 6 caracteres.", "warning")
             return render_template("registro.html", **valores_form)
-
-        if rol not in ("empleado", "admin"):
-            rol = "empleado"
 
         # Validar si ya existe un usuario con ese correo
         if Usuario.query.filter_by(Email=email).first():
@@ -389,8 +389,9 @@ def registro():
                 database=db_name,
                 connect_timeout=5,
             )
-            rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
-            privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+            # El nuevo usuario SIEMPRE se crea como empleado en el gestor MariaDB.
+            rol_gestor = "empleado_role"
+            privs = "SELECT, INSERT, UPDATE"
             with conn_admin.cursor() as cur:
                 for host_n in ["%", "localhost"]:
                     # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql,
@@ -420,7 +421,7 @@ def registro():
             )
         else:
             flash(
-                f"Usuario registrado exitosamente. Clave: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
+                f"Empleado registrado exitosamente. Clave: '{clave}', Rol: 'empleado'. Ya puede iniciar sesión.",
                 "success",
             )
         return render_template("registro.html")
@@ -995,4 +996,4 @@ def generar_consulta():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host='0.0.0.0', port=5000)
