@@ -307,6 +307,8 @@ def login():
 
 
 @app.route("/registro", methods=["GET", "POST"])
+@login_required
+@admin_required
 def registro():
     if request.method == "POST":
         nombre1 = request.form.get("nombre1", "").strip()
@@ -364,37 +366,64 @@ def registro():
         try:
             db.session.add(nuevo_usuario)
             db.session.commit()
-
-            # Crear el usuario en el gestor MySQL y asignarle su rol
-            try:
-                rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
-                privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
-                db_name = app.config.get("DB_NAME", "tiendita")
-                for host_n in ["%", "localhost"]:
-                    db.session.execute(
-                        text(f"CREATE USER IF NOT EXISTS '{clave}'@'{host_n}' IDENTIFIED BY :pwd"),
-                        {"pwd": contrasena},
-                    )
-                    db.session.execute(
-                        text(f"SET PASSWORD FOR '{clave}'@'{host_n}' = PASSWORD(:pwd)"),
-                        {"pwd": contrasena},
-                    )
-                    db.session.execute(text(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'"))
-                    db.session.execute(text(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'"))
-                db.session.execute(text("FLUSH PRIVILEGES"))
-                db.session.commit()
-            except Exception:
-                pass
-
-            flash(
-                f"Usuario registrado exitosamente con clave '{clave}' y rol '{rol}' en el gestor. Ya puedes iniciar sesión con tu clave y contraseña.",
-                "success",
-            )
-            return redirect(url_for("login"))
         except Exception as e:
             db.session.rollback()
             flash(f"Error al registrar usuario: {str(e)}", "danger")
             return render_template("registro.html", **valores_form)
+
+        # Crear el usuario en MariaDB usando una conexión directa con las
+        # credenciales del admin activo (guardadas en app.config tras el login).
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+        admin_user = app.config.get("DB_USER", "")
+        admin_pwd = app.config.get("DB_PASSWORD", "")
+
+        error_gestor = None
+        try:
+            conn_admin = pymysql.connect(
+                host=db_host,
+                port=db_port,
+                user=admin_user,
+                password=admin_pwd,
+                database=db_name,
+                connect_timeout=5,
+            )
+            rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
+            privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+            with conn_admin.cursor() as cur:
+                for host_n in ["%", "localhost"]:
+                    # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql,
+                    # de lo contrario pymysql interpreta '%' del host como formato de Python.
+                    host_esc = host_n.replace("%", "%%")
+                    cur.execute(
+                        f"CREATE USER IF NOT EXISTS '{clave}'@'{host_esc}' IDENTIFIED BY %s",
+                        (contrasena,),
+                    )
+                    cur.execute(
+                        f"SET PASSWORD FOR '{clave}'@'{host_esc}' = PASSWORD(%s)",
+                        (contrasena,),
+                    )
+                    # GRANT no lleva parámetros %s → no hace falta escapar
+                    cur.execute(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'")
+                    cur.execute(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'")
+                cur.execute("FLUSH PRIVILEGES")
+            conn_admin.commit()
+            conn_admin.close()
+        except Exception as e:
+            error_gestor = str(e)
+
+        if error_gestor:
+            flash(
+                f"Usuario '{clave}' guardado en la tabla, pero no se pudo crear en el gestor MariaDB: {error_gestor}",
+                "warning",
+            )
+        else:
+            flash(
+                f"Usuario registrado exitosamente. Clave: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
+                "success",
+            )
+        return render_template("registro.html")
 
     return render_template("registro.html")
 
