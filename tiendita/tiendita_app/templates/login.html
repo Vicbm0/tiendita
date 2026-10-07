@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Login{% endblock %}
+{% block content %}
+<div class="login-box">
+    <h1>Login</h1>
+    <form method="POST">
+        <label for="usuario">Usuario de Base de Datos (Gestor)</label>
+        <input type="text" id="usuario" name="usuario" placeholder="ej. admin, empleado o E00001" required autofocus>
+
+        <label for="contrasena">Contraseña de Base de Datos</label>
+        <input type="password" id="contrasena" name="contrasena" required>
+
+        <button type="submit">Entrar</button>
+    </form>
+</div>
+{% endblock %}

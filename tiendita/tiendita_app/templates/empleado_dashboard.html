@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Panel de empleado{% endblock %}
+{% block content %}
+<h1>Empleado</h1>
+<div class="tabs">
+    <a class="tab" href="{{ url_for('realizar_venta') }}">Realizar Venta</a>
+    <a class="tab" href="{{ url_for('agregar_producto') }}">Agregar Producto</a>
+    <a class="tab" href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+</div>
+{% endblock %}

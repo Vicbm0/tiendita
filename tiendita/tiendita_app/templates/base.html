@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>{% block title %}Tiendita{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header class="topbar">
+        <span class="brand">Tiendita</span>
+        {% if session.get('clave_empleado') %}
+        <nav>
+            {% if session.get('rol') == 'admin' %}
+                <a href="{{ url_for('admin_ventas') }}">Ventas</a>
+                <a href="{{ url_for('admin_empleados') }}">Empleados</a>
+                <a href="{{ url_for('admin_inventario') }}">Inventario</a>
+                <a href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+                <a href="{{ url_for('generar_reporte') }}">Generar Reporte</a>
+                <a href="{{ url_for('generar_consulta') }}">Generar Consulta</a>
+            {% else %}
+                <a href="{{ url_for('realizar_venta') }}">Realizar Venta</a>
+                <a href="{{ url_for('agregar_producto') }}">Agregar Producto</a>
+                <a href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+            {% endif %}
+        </nav>
+        <span class="user-info">
+            {{ session.get('nombre') }}
+            <a href="{{ url_for('logout') }}">Salir</a>
+        </span>
+        {% endif %}
+    </header>
+
+    <main class="content">
+        {% with mensajes = get_flashed_messages(with_categories=true) %}
+            {% if mensajes %}
+                <div class="flash-container">
+                    {% for categoria, mensaje in mensajes %}
+                        <div class="flash flash-{{ categoria }}">{{ mensaje }}</div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

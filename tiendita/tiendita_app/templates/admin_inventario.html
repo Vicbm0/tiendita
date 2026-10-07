@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Inventario{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<div class="tabs" style="display: flex; justify-content: space-between; align-items: flex-end;">
+    <div style="display: flex; gap: 0.5rem;">
+        <a class="tab" href="{{ url_for('admin_ventas') }}">Ventas</a>
+        <a class="tab" href="{{ url_for('admin_empleados') }}">Empleados</a>
+        <a class="tab activo" href="{{ url_for('admin_inventario') }}">Inventario</a>
+        <a class="tab" href="{{ url_for('reabastecer_inventario') }}">Reabastecer</a>
+    </div>
+    <a href="{{ url_for('reabastecer_inventario') }}" style="background: #2f6f5e; color: white; padding: 0.5rem 1rem; border-radius: 4px; text-decoration: none; font-size: 0.88rem; font-weight: bold; margin-bottom: 0.2rem;">+ Reabastecer Stock</a>
+</div>
+
+<table class="tabla-datos">
+    <thead>
+        <tr>
+            <th>SKU</th>
+            <th>Producto</th>
+            <th>Marca</th>
+            <th>Existencias</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for inv, p in inventario %}
+        <tr class="{{ 'stock-bajo' if inv.Cantidad <= umbral else '' }}">
+            <td>{{ p.SKU }}</td>
+            <td>{{ p.Nombre }}</td>
+            <td>{{ p.Marca }}</td>
+            <td>{{ inv.Cantidad }}{% if inv.Cantidad <= umbral %} ⚠{% endif %}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+<p class="nota">⚠ Existencias en o por debajo de {{ umbral }} unidades.</p>
+{% endblock %}
