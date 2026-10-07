@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Generar Reporte{% endblock %}
+{% block content %}
+<h1>Generar Reporte</h1>
+
+<form method="POST" class="formulario">
+    <label for="tipo">Tipo de reporte</label>
+    <select id="tipo" name="tipo" required>
+        <option value="ventas_rango">Ventas por rango de fechas</option>
+        <option value="inventario_actual">Inventario actual</option>
+        <option value="productos_mas_vendidos">Productos más vendidos</option>
+    </select>
+
+    <label for="fecha_inicio">Fecha inicio (solo ventas por rango)</label>
+    <input type="date" id="fecha_inicio" name="fecha_inicio">
+
+    <label for="fecha_fin">Fecha fin (solo ventas por rango)</label>
+    <input type="date" id="fecha_fin" name="fecha_fin">
+
+    <button type="submit">Generar</button>
+</form>
+
+{% if reporte %}
+<div class="reporte">
+    <div class="reporte-encabezado">
+        <h2>{{ reporte.titulo }}</h2>
+        <span>Generado el {{ reporte.fecha_generacion }}</span>
+    </div>
+
+    <table class="tabla-datos">
+        <thead>
+            <tr>
+                {% for h in reporte.encabezados %}
+                <th>{{ h }}</th>
+                {% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for fila in reporte.filas %}
+            <tr>
+                {% for celda in fila %}
+                <td>{{ celda }}</td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <p class="reporte-total">Total: {{ '%.2f'|format(reporte.total) }}</p>
+
+    <a class="boton-descarga"
+       href="{{ url_for('reporte_pdf', tipo=reporte.tipo, fecha_inicio=reporte.fecha_inicio or '', fecha_fin=reporte.fecha_fin or '') }}">
+       Descargar PDF
+    </a>
+</div>
+{% endif %}
+{% endblock %}

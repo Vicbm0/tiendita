@@ -1,0 +1,1000 @@
+import io
+from datetime import datetime
+from functools import wraps
+from urllib.parse import quote_plus
+
+import pymysql
+from flask import (
+    Flask,
+    flash,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.units import cm
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from reportlab.lib.styles import getSampleStyleSheet
+from sqlalchemy import create_engine, text
+
+from config import Config
+from models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
+
+app = Flask(__name__)
+app.config.from_object(Config)
+db.init_app(app)
+
+MARCAS_VALIDAS = ["Sabritas", "Bimbo", "Gamesa", "Marinela", "Coca-Cola", "Lala", "Barcel", "OTRA"]
+
+# Tablas y columnas permitidas para el módulo de consultas dinámicas.
+# Whitelisting evita construir SQL con nombres arbitrarios que vengan del formulario.
+TABLAS_CONSULTA = {
+    "productos": {"model": Producto, "columnas": ["SKU", "Nombre", "Precio", "Marca"]},
+    "inventario": {"model": Inventario, "columnas": ["SKU", "Cantidad"]},
+    "usuarios": {
+        "model": Usuario,
+        "columnas": [
+            "ClaveEmpleado",
+            "Nombre1",
+            "Nombre2",
+            "ApellidoP",
+            "ApellidoM",
+            "Telefono",
+            "Email",
+        ],
+    },
+    "ventas": {"model": Venta, "columnas": ["ClaveVenta", "FechaHora", "ClaveEmpleado"]},
+    "detalleventa": {"model": DetalleVenta, "columnas": ["ClaveVenta", "SKU", "Cantidad"]},
+}
+
+OPERADORES = {
+    "=": "=",
+    "!=": "!=",
+    ">": ">",
+    "<": "<",
+    ">=": ">=",
+    "<=": "<=",
+    "LIKE": "LIKE",
+}
+
+FUNCIONES_AGREGADAS = {
+    "COUNT": "COUNT",
+    "SUM": "SUM",
+    "AVG": "AVG",
+    "MIN": "MIN",
+    "MAX": "MAX",
+}
+
+
+
+# ---------------------------------------------------------------
+# Función auxiliar: reconstruir el engine de SQLAlchemy con las
+# credenciales que el usuario ingresó en el formulario de login.
+# ---------------------------------------------------------------
+def _reconstruir_engine(host, port, db_name, user, password):
+    """Reemplaza el engine activo de SQLAlchemy con uno nuevo.
+
+    Debe llamarse después de verificar las credenciales con pymysql,
+    antes de realizar cualquier query ORM en la sesión del usuario.
+    """
+    encoded_pwd = quote_plus(password) if password else ""
+    user_pass = f"{user}:{encoded_pwd}" if encoded_pwd else user
+    nueva_uri = f"mysql+pymysql://{user_pass}@{host}:{port}/{db_name}"
+
+    # Cerrar la sesión actual para desligar cualquier transacción pendiente
+    db.session.remove()
+
+    # Reemplazar el engine en la extensión de Flask-SQLAlchemy
+    nuevo_engine = create_engine(nueva_uri, pool_pre_ping=True)
+    db.engine.dispose()
+    app.extensions["sqlalchemy"].engines[None] = nuevo_engine
+
+    # Mantener app.config sincronizado (útil para el módulo de registro)
+    app.config["SQLALCHEMY_DATABASE_URI"] = nueva_uri
+    app.config["DB_HOST"] = host
+    app.config["DB_PORT"] = port
+    app.config["DB_NAME"] = db_name
+    app.config["DB_USER"] = user
+    app.config["DB_PASSWORD"] = password
+
+
+# ---------------------------------------------------------------
+# Decoradores de autenticación
+# ---------------------------------------------------------------
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if "clave_empleado" not in session:
+            flash("Inicia sesión para continuar.", "warning")
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if session.get("rol") != "admin":
+            flash("No tienes permiso para ver esa sección.", "danger")
+            return redirect(url_for("dashboard"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def siguiente_folio(prefijo, columna, modelo):
+    ultimo = db.session.query(db.func.count()).select_from(modelo).scalar() or 0
+    return f"{prefijo}{ultimo + 1:05d}"
+
+
+def siguiente_clave_empleado():
+    total = db.session.query(db.func.count()).select_from(Usuario).scalar() or 0
+    num = total + 1
+    clave = f"E{num:05d}"
+    while Usuario.query.get(clave):
+        num += 1
+        clave = f"E{num:05d}"
+    return clave
+
+
+# ---------------------------------------------------------------
+# Autenticación y Registro
+# ---------------------------------------------------------------
+@app.route("/", methods=["GET"])
+def index():
+    return redirect(url_for("login"))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        login_input = request.form.get("usuario", "").strip()
+        contrasena = request.form.get("contrasena", "")
+
+        if not login_input:
+            flash("Ingresa tu usuario de base de datos.", "warning")
+            return render_template("login.html")
+
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+
+        # Candidatos de usuario de base de datos:
+        # 1. El identificador directo ingresado (ej. 'admin', 'empleado', 'E00001', 'E00002')
+        # 2. Si ingresó un correo electrónico, buscar la clave de empleado asociada
+        candidatos_db_user = [login_input]
+
+        conn = None
+        db_user_conectado = None
+        ultimo_error = None
+
+        for db_user in candidatos_db_user:
+            try:
+                conn = pymysql.connect(
+                    host=db_host,
+                    port=db_port,
+                    user=db_user,
+                    password=contrasena,
+                    database=db_name,
+                    connect_timeout=5,
+                )
+                db_user_conectado = db_user
+                break
+            except pymysql.err.OperationalError as e:
+                ultimo_error = e
+            except Exception as e:
+                ultimo_error = e
+
+        if not conn:
+            code = ultimo_error.args[0] if (ultimo_error and len(ultimo_error.args) > 0) else 0
+            msg = ultimo_error.args[1] if (ultimo_error and len(ultimo_error.args) > 1) else str(ultimo_error)
+            if code == 1045:
+                flash("Usuario o contraseña de base de datos incorrectos.", "danger")
+            elif code in (2002, 2003):
+                flash(f"No se pudo conectar al servidor de base de datos ({db_host}:{db_port}). Verifica que esté en línea y accesible.", "danger")
+            else:
+                flash(f"Error al conectar a la base de datos: {msg}", "danger")
+            return render_template("login.html")
+
+        # Inspeccionar privilegios y roles asignados en el gestor MySQL
+        rol = "empleado"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SHOW GRANTS")
+                grants = [str(row[0]).upper() for row in cur.fetchall()]
+
+            es_admin = any(
+                ("ADMIN_ROLE" in g)
+                or ("ALL PRIVILEGES" in g)
+                or ("SUPER" in g)
+                or ("GRANT OPTION" in g)
+                or ("'ADMIN'" in g)
+                for g in grants
+            )
+            if es_admin or db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        except Exception:
+            if db_user_conectado.lower() in ("root", "admin", "e00001"):
+                rol = "admin"
+            else:
+                rol = "empleado"
+        finally:
+            conn.close()
+
+        # Reconstruir el engine de SQLAlchemy con las credenciales del login
+        # para que el ORM use la misma conexión autenticada.
+        try:
+            _reconstruir_engine(db_host, db_port, db_name, db_user_conectado, contrasena)
+            orm_disponible = True
+        except Exception as e_engine:
+            # Si el engine no se puede construir (ej. plugin de auth no soportado),
+            # continuamos en modo degradado: la sesión Flask funciona pero sin ORM.
+            orm_disponible = False
+
+        # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
+        empleado_encontrado = None
+        if orm_disponible:
+            try:
+                empleado_encontrado = Usuario.query.filter(
+                    (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
+                ).first()
+                if not empleado_encontrado:
+                    empleado_encontrado = Usuario.query.filter(
+                        (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
+                    ).first()
+            except Exception:
+                empleado_encontrado = None
+
+        if empleado_encontrado:
+            clave_empleado = empleado_encontrado.ClaveEmpleado
+            nombre_mostrar = empleado_encontrado.nombre_completo
+        else:
+            if rol == "admin":
+                try:
+                    primer_admin = Usuario.query.filter_by(ClaveEmpleado="E00001").first() if orm_disponible else None
+                except Exception:
+                    primer_admin = None
+                if primer_admin:
+                    clave_empleado = primer_admin.ClaveEmpleado
+                    nombre_mostrar = primer_admin.nombre_completo
+                else:
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
+                    clave_empleado = primer.ClaveEmpleado if primer else "E00001"
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+            else:
+                try:
+                    primer_emp = Usuario.query.filter_by(ClaveEmpleado="E00002").first() if orm_disponible else None
+                except Exception:
+                    primer_emp = None
+                if primer_emp:
+                    clave_empleado = primer_emp.ClaveEmpleado
+                    nombre_mostrar = primer_emp.nombre_completo
+                else:
+                    try:
+                        primer = Usuario.query.first() if orm_disponible else None
+                    except Exception:
+                        primer = None
+                    clave_empleado = primer.ClaveEmpleado if primer else db_user_conectado[:10]
+                    nombre_mostrar = primer.nombre_completo if primer else db_user_conectado
+
+        session["clave_empleado"] = clave_empleado
+        session["rol"] = rol
+        session["nombre"] = nombre_mostrar
+        session["db_user"] = db_user_conectado
+
+        flash(f"Bienvenido, {nombre_mostrar} (Rol en gestor: {rol}).", "success")
+        return redirect(url_for("dashboard"))
+
+    return render_template("login.html")
+
+
+@app.route("/registro", methods=["GET", "POST"])
+@login_required
+@admin_required
+def registro():
+    if request.method == "POST":
+        nombre1 = request.form.get("nombre1", "").strip()
+        nombre2 = request.form.get("nombre2", "").strip() or None
+        apellido_p = request.form.get("apellido_p", "").strip()
+        apellido_m = request.form.get("apellido_m", "").strip() or None
+        telefono = request.form.get("telefono", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        rol = request.form.get("rol", "empleado").strip().lower()
+        contrasena = request.form.get("contrasena", "")
+        confirmar_contrasena = request.form.get("confirmar_contrasena", "")
+
+        valores_form = {
+            "nombre1": nombre1,
+            "nombre2": nombre2 or "",
+            "apellido_p": apellido_p,
+            "apellido_m": apellido_m or "",
+            "telefono": telefono,
+            "email": email,
+            "rol": rol,
+        }
+
+        # Validaciones de campos requeridos
+        if not (nombre1 and apellido_p and telefono and email and contrasena):
+            flash("Por favor completa todos los campos obligatorios.", "warning")
+            return render_template("registro.html", **valores_form)
+
+        if contrasena != confirmar_contrasena:
+            flash("Las contraseñas no coinciden.", "danger")
+            return render_template("registro.html", **valores_form)
+
+        if len(contrasena) < 6:
+            flash("La contraseña debe tener al menos 6 caracteres.", "warning")
+            return render_template("registro.html", **valores_form)
+
+        if rol not in ("empleado", "admin"):
+            rol = "empleado"
+
+        # Validar si ya existe un usuario con ese correo
+        if Usuario.query.filter_by(Email=email).first():
+            flash("Ya existe una cuenta registrada con este correo electrónico.", "danger")
+            return render_template("registro.html", **valores_form)
+
+        clave = siguiente_clave_empleado()
+        nuevo_usuario = Usuario(
+            ClaveEmpleado=clave,
+            Nombre1=nombre1,
+            Nombre2=nombre2,
+            ApellidoP=apellido_p,
+            ApellidoM=apellido_m,
+            Telefono=telefono,
+            Email=email,
+        )
+
+        try:
+            db.session.add(nuevo_usuario)
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Error al registrar usuario: {str(e)}", "danger")
+            return render_template("registro.html", **valores_form)
+
+        # Crear el usuario en MariaDB usando una conexión directa con las
+        # credenciales del admin activo (guardadas en app.config tras el login).
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+        admin_user = app.config.get("DB_USER", "")
+        admin_pwd = app.config.get("DB_PASSWORD", "")
+
+        error_gestor = None
+        try:
+            conn_admin = pymysql.connect(
+                host=db_host,
+                port=db_port,
+                user=admin_user,
+                password=admin_pwd,
+                database=db_name,
+                connect_timeout=5,
+            )
+            rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
+            privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+            with conn_admin.cursor() as cur:
+                for host_n in ["%", "localhost"]:
+                    # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql,
+                    # de lo contrario pymysql interpreta '%' del host como formato de Python.
+                    host_esc = host_n.replace("%", "%%")
+                    cur.execute(
+                        f"CREATE USER IF NOT EXISTS '{clave}'@'{host_esc}' IDENTIFIED BY %s",
+                        (contrasena,),
+                    )
+                    cur.execute(
+                        f"SET PASSWORD FOR '{clave}'@'{host_esc}' = PASSWORD(%s)",
+                        (contrasena,),
+                    )
+                    # GRANT no lleva parámetros %s → no hace falta escapar
+                    admin_opt = " WITH ADMIN OPTION" if rol == "admin" else ""
+                    cur.execute(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'{admin_opt}")
+                    cur.execute(f"SET DEFAULT ROLE '{rol_gestor}' FOR '{clave}'@'{host_n}'")
+                    cur.execute(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'")
+                cur.execute("FLUSH PRIVILEGES")
+            conn_admin.commit()
+            conn_admin.close()
+        except Exception as e:
+            error_gestor = str(e)
+
+        if error_gestor:
+            flash(
+                f"Usuario '{clave}' guardado en la tabla, pero no se pudo crear en el gestor MariaDB: {error_gestor}",
+                "warning",
+            )
+        else:
+            flash(
+                f"Usuario registrado exitosamente. Clave: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
+                "success",
+            )
+        return render_template("registro.html")
+
+    return render_template("registro.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    flash("Sesión cerrada.", "info")
+    return redirect(url_for("login"))
+
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    if session.get("rol") == "admin":
+        return redirect(url_for("admin_ventas"))
+    return redirect(url_for("empleado_dashboard"))
+
+
+# ---------------------------------------------------------------
+# Vistas de empleado
+# ---------------------------------------------------------------
+@app.route("/empleado")
+@login_required
+def empleado_dashboard():
+    return render_template("empleado_dashboard.html")
+
+
+@app.route("/empleado/venta", methods=["GET", "POST"])
+@login_required
+def realizar_venta():
+    productos = Producto.query.order_by(Producto.Nombre).all()
+
+    if request.method == "POST":
+        skus = request.form.getlist("sku")
+        cantidades = request.form.getlist("cantidad")
+
+        lineas = []
+        for sku, cantidad_raw in zip(skus, cantidades):
+            if not sku or not cantidad_raw:
+                continue
+            cantidad = int(cantidad_raw)
+            if cantidad <= 0:
+                continue
+            lineas.append((sku, cantidad))
+
+        if not lineas:
+            flash("Agrega al menos un producto con cantidad mayor a cero.", "warning")
+            return redirect(url_for("realizar_venta"))
+
+        # Validar stock disponible antes de tocar la base de datos.
+        for sku, cantidad in lineas:
+            inventario = Inventario.query.get(sku)
+            if inventario is None or inventario.Cantidad < cantidad:
+                producto = Producto.query.get(sku)
+                nombre = producto.Nombre if producto else sku
+                flash(f"Stock insuficiente para {nombre}.", "danger")
+                return redirect(url_for("realizar_venta"))
+
+        folio = siguiente_folio("V", "ClaveVenta", Venta)
+        venta = Venta(
+            ClaveVenta=folio,
+            FechaHora=datetime.now(),
+            ClaveEmpleado=session["clave_empleado"],
+        )
+        db.session.add(venta)
+
+        for sku, cantidad in lineas:
+            db.session.add(
+                DetalleVenta(ClaveVenta=folio, SKU=sku, Cantidad=cantidad)
+            )
+            inventario = Inventario.query.get(sku)
+            inventario.Cantidad -= cantidad
+
+        db.session.commit()
+        flash(f"Venta {folio} registrada correctamente.", "success")
+        return redirect(url_for("realizar_venta"))
+
+    return render_template("realizar_venta.html", productos=productos)
+
+
+@app.route("/empleado/producto", methods=["GET", "POST"])
+@login_required
+def agregar_producto():
+    if request.method == "POST":
+        sku = request.form.get("sku", "").strip()
+        nombre = request.form.get("nombre", "").strip()
+        precio = request.form.get("precio", "").strip()
+        marca = request.form.get("marca", "").strip()
+        cantidad_inicial = request.form.get("cantidad_inicial", "0").strip()
+
+        if Producto.query.get(sku):
+            flash("Ya existe un producto con ese SKU.", "danger")
+            return redirect(url_for("agregar_producto"))
+
+        try:
+            precio_val = float(precio)
+            cantidad_val = int(cantidad_inicial or 0)
+        except ValueError:
+            flash("Precio o cantidad inválidos.", "danger")
+            return redirect(url_for("agregar_producto"))
+
+        if precio_val <= 0:
+            flash("El precio debe ser mayor a 0.", "danger")
+            return redirect(url_for("agregar_producto"))
+
+        producto = Producto(SKU=sku, Nombre=nombre, Precio=precio_val, Marca=marca)
+        db.session.add(producto)
+        db.session.add(Inventario(SKU=sku, Cantidad=max(cantidad_val, 0)))
+        db.session.commit()
+
+        flash(f"Producto {nombre} agregado al catálogo.", "success")
+        return redirect(url_for("agregar_producto"))
+
+    return render_template("agregar_producto.html", marcas=MARCAS_VALIDAS)
+
+
+@app.route("/inventario/reabastecer", methods=["GET", "POST"])
+@login_required
+def reabastecer_inventario():
+    productos = (
+        db.session.query(Producto, Inventario)
+        .outerjoin(Inventario, Producto.SKU == Inventario.SKU)
+        .order_by(Producto.Nombre)
+        .all()
+    )
+
+    if request.method == "POST":
+        sku = request.form.get("sku", "").strip()
+        cantidad_raw = request.form.get("cantidad", "").strip()
+
+        if not sku:
+            flash("Selecciona un producto para reabastecer.", "warning")
+            return redirect(url_for("reabastecer_inventario"))
+
+        producto = Producto.query.get(sku)
+        if not producto:
+            flash("El producto seleccionado no existe.", "danger")
+            return redirect(url_for("reabastecer_inventario"))
+
+        try:
+            cantidad = int(cantidad_raw)
+            if cantidad <= 0:
+                raise ValueError()
+        except ValueError:
+            flash("La cantidad a agregar debe ser un número entero mayor a 0.", "danger")
+            return redirect(url_for("reabastecer_inventario"))
+
+        inventario = Inventario.query.get(sku)
+        if not inventario:
+            inventario = Inventario(SKU=sku, Cantidad=0)
+            db.session.add(inventario)
+
+        inventario.Cantidad += cantidad
+        db.session.commit()
+
+        flash(
+            f"Se agregaron {cantidad} unidades a '{producto.Nombre}'. Existencias actuales: {inventario.Cantidad}.",
+            "success",
+        )
+        return redirect(url_for("reabastecer_inventario"))
+
+    return render_template("reabastecer_inventario.html", productos=productos)
+
+
+# ---------------------------------------------------------------
+# Vistas de admin
+# ---------------------------------------------------------------
+@app.route("/admin/ventas")
+@login_required
+@admin_required
+def admin_ventas():
+    ventas = Venta.query.order_by(Venta.FechaHora.desc()).all()
+    total_hoy = sum(
+        v.total for v in ventas if v.FechaHora.date() == datetime.now().date()
+    )
+    return render_template("admin_ventas.html", ventas=ventas, total_hoy=total_hoy)
+
+
+@app.route("/admin/empleados")
+@login_required
+@admin_required
+def admin_empleados():
+    empleados = Usuario.query.order_by(Usuario.ApellidoP).all()
+    return render_template("admin_empleados.html", empleados=empleados)
+
+
+@app.route("/admin/inventario")
+@login_required
+@admin_required
+def admin_inventario():
+    inventario = (
+        db.session.query(Inventario, Producto)
+        .join(Producto, Inventario.SKU == Producto.SKU)
+        .order_by(Producto.Nombre)
+        .all()
+    )
+    umbral = app.config["STOCK_BAJO_UMBRAL"]
+    return render_template("admin_inventario.html", inventario=inventario, umbral=umbral)
+
+
+# ---------------------------------------------------------------
+# Reportes
+# ---------------------------------------------------------------
+def datos_reporte(tipo, fecha_inicio=None, fecha_fin=None):
+    """Regresa (titulo, encabezados, filas, total) según el tipo de reporte."""
+    if tipo == "ventas_rango":
+        query = Venta.query
+        if fecha_inicio:
+            query = query.filter(Venta.FechaHora >= fecha_inicio)
+        if fecha_fin:
+            query = query.filter(Venta.FechaHora <= fecha_fin + " 23:59:59")
+        ventas = query.order_by(Venta.FechaHora).all()
+
+        filas = [
+            [v.ClaveVenta, v.FechaHora.strftime("%Y-%m-%d %H:%M"), v.empleado.nombre_completo, f"${v.total:,.2f}"]
+            for v in ventas
+        ]
+        total = sum(v.total for v in ventas)
+        return (
+            "Reporte de ventas por rango de fechas",
+            ["Folio", "Fecha", "Empleado", "Total"],
+            filas,
+            total,
+        )
+
+    if tipo == "inventario_actual":
+        registros = (
+            db.session.query(Inventario, Producto)
+            .join(Producto, Inventario.SKU == Producto.SKU)
+            .order_by(Producto.Nombre)
+            .all()
+        )
+        filas = [[p.SKU, p.Nombre, p.Marca, inv.Cantidad] for inv, p in registros]
+        total = sum(inv.Cantidad for inv, _ in registros)
+        return ("Reporte de inventario actual", ["SKU", "Producto", "Marca", "Existencias"], filas, total)
+
+    if tipo == "productos_mas_vendidos":
+        resultados = (
+            db.session.query(
+                Producto.SKU,
+                Producto.Nombre,
+                db.func.sum(DetalleVenta.Cantidad).label("total_vendido"),
+            )
+            .join(DetalleVenta, DetalleVenta.SKU == Producto.SKU)
+            .group_by(Producto.SKU, Producto.Nombre)
+            .order_by(db.func.sum(DetalleVenta.Cantidad).desc())
+            .all()
+        )
+        filas = [[r.SKU, r.Nombre, r.total_vendido] for r in resultados]
+        total = sum(r.total_vendido for r in resultados)
+        return ("Reporte de productos más vendidos", ["SKU", "Producto", "Unidades vendidas"], filas, total)
+
+    return ("", [], [], 0)
+
+
+@app.route("/admin/reporte", methods=["GET", "POST"])
+@login_required
+@admin_required
+def generar_reporte():
+    reporte = None
+    if request.method == "POST":
+        tipo = request.form.get("tipo")
+        fecha_inicio = request.form.get("fecha_inicio") or None
+        fecha_fin = request.form.get("fecha_fin") or None
+        titulo, encabezados, filas, total = datos_reporte(tipo, fecha_inicio, fecha_fin)
+        reporte = {
+            "titulo": titulo,
+            "encabezados": encabezados,
+            "filas": filas,
+            "total": total,
+            "fecha_generacion": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "tipo": tipo,
+            "fecha_inicio": fecha_inicio,
+            "fecha_fin": fecha_fin,
+        }
+    return render_template("reporte.html", reporte=reporte)
+
+
+@app.route("/admin/reporte/pdf")
+@login_required
+@admin_required
+def reporte_pdf():
+    tipo = request.args.get("tipo")
+    fecha_inicio = request.args.get("fecha_inicio") or None
+    fecha_fin = request.args.get("fecha_fin") or None
+    titulo, encabezados, filas, total = datos_reporte(tipo, fecha_inicio, fecha_fin)
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=letter, topMargin=2 * cm, bottomMargin=2 * cm)
+    estilos = getSampleStyleSheet()
+    elementos = []
+
+    # Encabezado: título y fecha
+    elementos.append(Paragraph(titulo, estilos["Title"]))
+    elementos.append(
+        Paragraph(f"Generado el {datetime.now().strftime('%Y-%m-%d %H:%M')}", estilos["Normal"])
+    )
+    elementos.append(Spacer(1, 0.6 * cm))
+
+    # Contenido
+    tabla_datos = [encabezados] + [[str(c) for c in fila] for fila in filas]
+    tabla = Table(tabla_datos, hAlign="LEFT")
+    tabla.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2f6f5e")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f3f3")]),
+            ]
+        )
+    )
+    elementos.append(tabla)
+    elementos.append(Spacer(1, 0.6 * cm))
+
+    # Sumativa
+    elementos.append(Paragraph(f"<b>Total: {total:,.2f}</b>", estilos["Normal"]))
+
+    doc.build(elementos)
+    buffer.seek(0)
+    return send_file(
+        buffer,
+        as_attachment=True,
+        download_name=f"{tipo}.pdf",
+        mimetype="application/pdf",
+    )
+
+
+# Relaciones de FK entre tablas (bidireccional).
+# (origen, destino): (columna_origen, columna_destino)
+RELACIONES = {
+    ("productos", "inventario"): ("SKU", "SKU"),
+    ("inventario", "productos"): ("SKU", "SKU"),
+    ("productos", "detalleventa"): ("SKU", "SKU"),
+    ("detalleventa", "productos"): ("SKU", "SKU"),
+    ("usuarios", "ventas"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "usuarios"): ("ClaveEmpleado", "ClaveEmpleado"),
+    ("ventas", "detalleventa"): ("ClaveVenta", "ClaveVenta"),
+    ("detalleventa", "ventas"): ("ClaveVenta", "ClaveVenta"),
+}
+
+def encontrar_ruta_joins(tablas_sel):
+    """Devuelve los JOINs necesarios para unir todas las tablas.
+    Cada elemento es (tabla_izq, tabla_der, col_izq, col_der).
+    Devuelve None si no es posible unirlas todas."""
+    if len(tablas_sel) <= 1:
+        return []
+
+    visitadas = {tablas_sel[0]}
+    cola = [tablas_sel[0]]
+    joins = []
+
+    while cola:
+        actual = cola.pop(0)
+        for otra in tablas_sel:
+            if otra in visitadas:
+                continue
+            if (actual, otra) in RELACIONES:
+                col_a, col_b = RELACIONES[(actual, otra)]
+                joins.append((actual, otra, col_a, col_b))
+                visitadas.add(otra)
+                cola.append(otra)
+
+    if len(visitadas) != len(tablas_sel):
+        return None
+    return joins
+
+
+@app.route("/admin/consulta", methods=["GET", "POST"])
+@login_required
+@admin_required
+def generar_consulta():
+    resultados = None
+    columnas_resultado = []
+    tablas_sel = []
+    columnas_sel = []
+    columna_filtro = None
+    operador_sel = None
+    valor_filtro = ""
+    agregados_sel = []
+    agrupar_sel = []
+
+    if request.method == "POST":
+        tablas_sel = request.form.getlist("tablas")
+        columnas_sel = request.form.getlist("columnas")
+        columna_filtro = request.form.get("columna_filtro") or None
+        operador_sel = request.form.get("operador")
+        valor_filtro = request.form.get("valor", "")
+        agrupar_sel = request.form.getlist("agrupar_por")
+        fns_agregadas = request.form.getlist("fn_agregada")
+        cols_agregadas = request.form.getlist("col_agregada")
+
+        # Validar tablas
+        tablas_sel = [t for t in tablas_sel if t in TABLAS_CONSULTA]
+        if not tablas_sel:
+            flash("Selecciona al menos una tabla.", "warning")
+            return redirect(url_for("generar_consulta"))
+
+        # Alias por tabla
+        alias = {t: f"t{i}" for i, t in enumerate(tablas_sel)}
+
+        # Resolver JOINs
+        joins = encontrar_ruta_joins(tablas_sel)
+        if joins is None:
+            flash(
+                "No se pueden unir todas las tablas seleccionadas. "
+                "Revisa que exista una relación (FK) entre ellas.",
+                "danger",
+            )
+            return redirect(url_for("generar_consulta"))
+
+        # Resolver funciones agregadas seleccionadas
+        agregados_validos = []
+        agregados_sel = []
+        for fn, col in zip(fns_agregadas, cols_agregadas):
+            fn = fn.strip().upper()
+            col = col.strip()
+            if fn not in FUNCIONES_AGREGADAS:
+                continue
+            if col == "*":
+                if fn == "COUNT":
+                    agregados_validos.append((fn, None, "*"))
+                    agregados_sel.append({"fn": fn, "col": "*"})
+            elif "." in col:
+                t, c = col.split(".", 1)
+                if t in tablas_sel and c in TABLAS_CONSULTA[t]["columnas"]:
+                    agregados_validos.append((fn, t, c))
+                    agregados_sel.append({"fn": fn, "col": col})
+
+        # Resolver agrupamiento (GROUP BY)
+        agrupar_validos = []
+        for c in agrupar_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in agrupar_validos:
+                    agrupar_validos.append((t, col))
+
+        # Resolver columnas seleccionadas para mostrar
+        columnas_validas = []
+        for c in columnas_sel:
+            if "." not in c:
+                continue
+            t, col = c.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                if (t, col) not in columnas_validas:
+                    columnas_validas.append((t, col))
+
+        # Manejo de columnas regulares según presencia de agregados y GROUP BY
+        if agregados_validos or agrupar_validos:
+            # Si no seleccionó columnas normales pero sí agrupó, incluir las de agrupamiento en el SELECT
+            if not columnas_validas and agrupar_validos:
+                columnas_validas = list(agrupar_validos)
+            # Asegurar compatibilidad estricta con ONLY_FULL_GROUP_BY de MySQL:
+            # Toda columna regular seleccionada se agrega a GROUP BY
+            for col_item in columnas_validas:
+                if col_item not in agrupar_validos:
+                    agrupar_validos.append(col_item)
+            # Y toda columna en GROUP BY debe figurar en el SELECT
+            for col_item in agrupar_validos:
+                if col_item not in columnas_validas:
+                    columnas_validas.append(col_item)
+        else:
+            # Consulta normal: si no se seleccionaron columnas, mostrar todas las de las tablas elegidas
+            if not columnas_validas:
+                for t in tablas_sel:
+                    for col in TABLAS_CONSULTA[t]["columnas"]:
+                        columnas_validas.append((t, col))
+
+        # Construcción del SELECT
+        select_parts = []
+        columnas_resultado = []
+
+        # 1. Columnas normales / agrupadas
+        for t, col in columnas_validas:
+            select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+            columnas_resultado.append(f"{t}.{col}")
+
+        # 2. Funciones agregadas
+        for fn, t, col in agregados_validos:
+            if col == "*":
+                expr = f"{fn}(*)"
+                as_name = f"{fn}(*)"
+            else:
+                expr = f"{fn}({alias[t]}.`{col}`)"
+                as_name = f"{fn}({t}.{col})"
+            select_parts.append(f"{expr} AS `{as_name}`")
+            columnas_resultado.append(as_name)
+
+        if not select_parts:
+            for t in tablas_sel:
+                for col in TABLAS_CONSULTA[t]["columnas"]:
+                    select_parts.append(f"{alias[t]}.`{col}` AS `{t}.{col}`")
+                    columnas_resultado.append(f"{t}.{col}")
+
+        # FROM + JOINs
+        sql = (
+            f"SELECT {', '.join(select_parts)} "
+            f"FROM `{tablas_sel[0]}` AS {alias[tablas_sel[0]]}"
+        )
+        for t1, t2, col1, col2 in joins:
+            sql += (
+                f" JOIN `{t2}` AS {alias[t2]} "
+                f"ON {alias[t1]}.`{col1}` = {alias[t2]}.`{col2}`"
+            )
+
+        # WHERE parametrizado
+        params = {}
+        if (
+            columna_filtro
+            and "." in columna_filtro
+            and operador_sel in OPERADORES
+            and valor_filtro != ""
+        ):
+            t, col = columna_filtro.split(".", 1)
+            if t in tablas_sel and col in TABLAS_CONSULTA[t]["columnas"]:
+                operador_sql = OPERADORES[operador_sel]
+                valor_final = (
+                    f"%{valor_filtro}%" if operador_sel == "LIKE" else valor_filtro
+                )
+                sql += f" WHERE {alias[t]}.`{col}` {operador_sql} :valor"
+                params["valor"] = valor_final
+
+        # GROUP BY
+        if agrupar_validos:
+            group_parts = [f"{alias[t]}.`{col}`" for t, col in agrupar_validos]
+            sql += f" GROUP BY {', '.join(group_parts)}"
+
+        try:
+            filas = db.session.execute(text(sql), params).fetchall()
+            resultados = [list(f) for f in filas]
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Error al ejecutar la consulta: {e}", "danger")
+            return render_template(
+                "consulta.html",
+                tablas=TABLAS_CONSULTA,
+                operadores=OPERADORES,
+                funciones_agregadas=FUNCIONES_AGREGADAS,
+                resultados=None,
+                columnas_resultado=[],
+                tablas_sel=tablas_sel,
+                columnas_sel=columnas_sel,
+                columna_filtro=columna_filtro,
+                operador_sel=operador_sel,
+                valor_filtro=valor_filtro,
+                agregados_sel=agregados_sel,
+                agrupar_sel=agrupar_sel,
+            )
+
+    return render_template(
+        "consulta.html",
+        tablas=TABLAS_CONSULTA,
+        operadores=OPERADORES,
+        funciones_agregadas=FUNCIONES_AGREGADAS,
+        resultados=resultados,
+        columnas_resultado=columnas_resultado,
+        tablas_sel=tablas_sel,
+        columnas_sel=columnas_sel,
+        columna_filtro=columna_filtro,
+        operador_sel=operador_sel,
+        valor_filtro=valor_filtro,
+        agregados_sel=agregados_sel,
+        agrupar_sel=agrupar_sel,
+    )
+
+
+if __name__ == "__main__":
+    app.run(debug=True)

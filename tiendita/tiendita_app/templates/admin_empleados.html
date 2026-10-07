@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Empleados{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<div class="tabs">
+    <a class="tab" href="{{ url_for('admin_ventas') }}">Ventas</a>
+    <a class="tab activo" href="{{ url_for('admin_empleados') }}">Empleados</a>
+    <a class="tab" href="{{ url_for('admin_inventario') }}">Inventario</a>
+</div>
+
+<div style="margin: 1rem 0;">
+    <a class="btn" href="{{ url_for('registro') }}">+ Agregar usuario</a>
+</div>
+
+<table class="tabla-datos">
+    <thead>
+        <tr>
+            <th>Clave</th>
+            <th>Nombre</th>
+            <th>Teléfono</th>
+            <th>Email</th>
+            <th>Rol en Gestor</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for e in empleados %}
+        <tr>
+            <td>{{ e.ClaveEmpleado }}</td>
+            <td>{{ e.nombre_completo }}</td>
+            <td>{{ e.Telefono }}</td>
+            <td>{{ e.Email or '—' }}</td>
+            <td>Gestor (MySQL)</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}
