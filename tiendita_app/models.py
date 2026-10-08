@@ -9,6 +9,7 @@ class Usuario(db.Model):
     __tablename__ = "usuarios"
 
     ClaveEmpleado = db.Column(db.String(10), primary_key=True)
+    Username = db.Column(db.String(50), unique=True, nullable=False)
     Nombre1 = db.Column(db.String(30), nullable=False)
     Nombre2 = db.Column(db.String(30))
     ApellidoP = db.Column(db.String(30), nullable=False)

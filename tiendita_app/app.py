@@ -140,13 +140,27 @@ def siguiente_folio(prefijo, columna, modelo):
     return f"{prefijo}{ultimo + 1:05d}"
 
 
-def siguiente_clave_empleado():
-    total = db.session.query(db.func.count()).select_from(Usuario).scalar() or 0
-    num = total + 1
-    clave = f"E{num:05d}"
+def siguiente_clave_empleado(rol, nombre1, nombre2, apellido_p, apellido_m):
+    # 1. Primera letra del rol (ej. 'a' de admin_role -> 'A')
+    inicial_rol = rol.strip()[0].upper() if rol else "E"
+    
+    # 2. Iniciales de los nombres y apellidos
+    iniciales = ""
+    for parte in [nombre1, nombre2, apellido_p, apellido_m]:
+        if parte:
+            iniciales += parte.strip()[0].upper()
+            
+    base_clave = f"{inicial_rol}{iniciales}"
+    
+    # 3. Validar colisiones y longitud máxima de 10 caracteres (límite VARCHAR(10))
+    clave = base_clave[:10]
+    num = 1
     while Usuario.query.get(clave):
+        sufijo = str(num)
+        max_base_len = 10 - len(sufijo)
+        clave = f"{base_clave[:max_base_len]}{sufijo}"
         num += 1
-        clave = f"E{num:05d}"
+        
     return clave
 
 
@@ -251,11 +265,11 @@ def login():
         if orm_disponible:
             try:
                 empleado_encontrado = Usuario.query.filter(
-                    (Usuario.Email == login_input) | (Usuario.ClaveEmpleado == login_input)
+                    (Usuario.Email == login_input) | (Usuario.Username == login_input)
                 ).first()
                 if not empleado_encontrado:
                     empleado_encontrado = Usuario.query.filter(
-                        (Usuario.ClaveEmpleado == db_user_conectado) | (Usuario.Email == db_user_conectado)
+                        (Usuario.Username == db_user_conectado) | (Usuario.Email == db_user_conectado)
                     ).first()
             except Exception:
                 empleado_encontrado = None
@@ -306,22 +320,47 @@ def login():
     return render_template("login.html")
 
 
+def get_mariadb_roles():
+    db_host = app.config.get("DB_HOST", "localhost")
+    db_port = int(app.config.get("DB_PORT", 3306))
+    admin_user = app.config.get("DB_USER", "")
+    admin_pwd = app.config.get("DB_PASSWORD", "")
+    roles = []
+    try:
+        conn = pymysql.connect(
+            host=db_host, port=db_port, user=admin_user, password=admin_pwd, connect_timeout=5
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT User FROM mysql.user WHERE is_role='Y'")
+            roles = [row[0] for row in cur.fetchall()]
+        conn.close()
+    except Exception:
+        pass
+    if not roles:
+        roles = ["admin_role", "empleado_role"]
+    return roles
+
+
 @app.route("/registro", methods=["GET", "POST"])
 @login_required
 @admin_required
 def registro():
+    roles_disponibles = get_mariadb_roles()
+
     if request.method == "POST":
+        username = request.form.get("username", "").strip()
         nombre1 = request.form.get("nombre1", "").strip()
         nombre2 = request.form.get("nombre2", "").strip() or None
         apellido_p = request.form.get("apellido_p", "").strip()
         apellido_m = request.form.get("apellido_m", "").strip() or None
         telefono = request.form.get("telefono", "").strip()
         email = request.form.get("email", "").strip().lower()
-        rol = request.form.get("rol", "empleado").strip().lower()
+        rol = request.form.get("rol", roles_disponibles[0] if roles_disponibles else "empleado_role").strip()
         contrasena = request.form.get("contrasena", "")
         confirmar_contrasena = request.form.get("confirmar_contrasena", "")
 
         valores_form = {
+            "username": username,
             "nombre1": nombre1,
             "nombre2": nombre2 or "",
             "apellido_p": apellido_p,
@@ -332,29 +371,31 @@ def registro():
         }
 
         # Validaciones de campos requeridos
-        if not (nombre1 and apellido_p and telefono and email and contrasena):
+        if not (username and nombre1 and apellido_p and telefono and email and contrasena):
             flash("Por favor completa todos los campos obligatorios.", "warning")
-            return render_template("registro.html", **valores_form)
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
         if contrasena != confirmar_contrasena:
             flash("Las contraseñas no coinciden.", "danger")
-            return render_template("registro.html", **valores_form)
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
         if len(contrasena) < 6:
             flash("La contraseña debe tener al menos 6 caracteres.", "warning")
-            return render_template("registro.html", **valores_form)
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
-        if rol not in ("empleado", "admin"):
-            rol = "empleado"
-
-        # Validar si ya existe un usuario con ese correo
+        # Validar si ya existe un usuario con ese correo o username
         if Usuario.query.filter_by(Email=email).first():
             flash("Ya existe una cuenta registrada con este correo electrónico.", "danger")
-            return render_template("registro.html", **valores_form)
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
+            
+        if Usuario.query.filter_by(Username=username).first():
+            flash("El nombre de usuario ya está en uso.", "danger")
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
-        clave = siguiente_clave_empleado()
+        clave = siguiente_clave_empleado(rol, nombre1, nombre2, apellido_p, apellido_m)
         nuevo_usuario = Usuario(
             ClaveEmpleado=clave,
+            Username=username,
             Nombre1=nombre1,
             Nombre2=nombre2,
             ApellidoP=apellido_p,
@@ -369,7 +410,7 @@ def registro():
         except Exception as e:
             db.session.rollback()
             flash(f"Error al registrar usuario: {str(e)}", "danger")
-            return render_template("registro.html", **valores_form)
+            return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
         # Crear el usuario en MariaDB usando una conexión directa con las
         # credenciales del admin activo (guardadas en app.config tras el login).
@@ -389,24 +430,33 @@ def registro():
                 database=db_name,
                 connect_timeout=5,
             )
-            rol_gestor = "admin_role" if rol == "admin" else "empleado_role"
-            privs = "ALL PRIVILEGES" if rol == "admin" else "SELECT, INSERT, UPDATE"
+            rol_gestor = rol
+            privs = "ALL PRIVILEGES" if "admin" in rol_gestor.lower() else "SELECT, INSERT, UPDATE"
             with conn_admin.cursor() as cur:
                 for host_n in ["%", "localhost"]:
-                    # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql,
-                    # de lo contrario pymysql interpreta '%' del host como formato de Python.
+                    # Escapar '%' como '%%' en f-strings que usan %s como parámetro pymysql
                     host_esc = host_n.replace("%", "%%")
                     cur.execute(
-                        f"CREATE USER IF NOT EXISTS '{clave}'@'{host_esc}' IDENTIFIED BY %s",
+                        f"CREATE USER IF NOT EXISTS '{username}'@'{host_esc}' IDENTIFIED BY %s",
                         (contrasena,),
                     )
+                    # Usamos ALTER USER para cambiar la contraseña por si el usuario ya existía
                     cur.execute(
-                        f"SET PASSWORD FOR '{clave}'@'{host_esc}' = PASSWORD(%s)",
+                        f"ALTER USER '{username}'@'{host_esc}' IDENTIFIED BY %s",
                         (contrasena,),
                     )
                     # GRANT no lleva parámetros %s → no hace falta escapar
-                    cur.execute(f"GRANT '{rol_gestor}' TO '{clave}'@'{host_n}'")
-                    cur.execute(f"GRANT {privs} ON `{db_name}`.* TO '{clave}'@'{host_n}'")
+                    cur.execute(f"GRANT '{rol_gestor}' TO '{username}'@'{host_n}'")
+                    if "admin" in rol_gestor.lower():
+                        cur.execute(f"GRANT ALL PRIVILEGES ON *.* TO '{username}'@'{host_n}' WITH GRANT OPTION")
+                        if roles_disponibles:
+                            for r in roles_disponibles:
+                                cur.execute(f"GRANT '{r}' TO '{username}'@'{host_n}' WITH ADMIN OPTION")
+                    
+                    try:
+                        cur.execute(f"SET DEFAULT ROLE '{rol_gestor}' FOR '{username}'@'{host_n}'")
+                    except Exception:
+                        pass
                 cur.execute("FLUSH PRIVILEGES")
             conn_admin.commit()
             conn_admin.close()
@@ -415,17 +465,76 @@ def registro():
 
         if error_gestor:
             flash(
-                f"Usuario '{clave}' guardado en la tabla, pero no se pudo crear en el gestor MariaDB: {error_gestor}",
+                f"Usuario '{username}' guardado en la tabla, pero no se pudo crear en el gestor MariaDB: {error_gestor}",
                 "warning",
             )
         else:
             flash(
-                f"Usuario registrado exitosamente. Clave: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
+                f"Usuario registrado exitosamente. Usuario: '{username}', Clave Empleado: '{clave}', Rol: '{rol}'. Ya puede iniciar sesión.",
                 "success",
             )
-        return render_template("registro.html")
+        return render_template("registro.html", roles=roles_disponibles)
 
-    return render_template("registro.html")
+    return render_template("registro.html", roles=roles_disponibles)
+
+
+@app.route("/admin/roles", methods=["GET", "POST"])
+@login_required
+@admin_required
+def crear_rol():
+    roles_disponibles = get_mariadb_roles()
+
+    if request.method == "POST":
+        accion = request.form.get("accion", "crear")
+        rol_nombre = request.form.get("nombre", "").strip()
+        permisos = request.form.get("permisos", "SELECT").strip()
+
+        if not rol_nombre:
+            flash("El nombre del rol es obligatorio.", "warning")
+            return redirect(url_for("crear_rol"))
+            
+        if accion == "modificar" and rol_nombre == "admin_role":
+            flash("Por seguridad, no puedes modificar los permisos del rol de administrador principal desde aquí.", "danger")
+            return redirect(url_for("crear_rol"))
+
+        db_host = app.config.get("DB_HOST", "localhost")
+        db_port = int(app.config.get("DB_PORT", 3306))
+        db_name = app.config.get("DB_NAME", "tiendita")
+        admin_user = app.config.get("DB_USER", "")
+        admin_pwd = app.config.get("DB_PASSWORD", "")
+
+        try:
+            conn_admin = pymysql.connect(
+                host=db_host,
+                port=db_port,
+                user=admin_user,
+                password=admin_pwd,
+                database=db_name,
+                connect_timeout=5,
+            )
+            with conn_admin.cursor() as cur:
+                if accion == "crear":
+                    cur.execute(f"CREATE ROLE IF NOT EXISTS '{rol_nombre}'")
+                    if permisos:
+                        cur.execute(f"GRANT {permisos} ON `{db_name}`.* TO '{rol_nombre}'")
+                    flash(f"Rol '{rol_nombre}' creado exitosamente.", "success")
+                elif accion == "modificar":
+                    cur.execute(f"REVOKE ALL PRIVILEGES ON `{db_name}`.* FROM '{rol_nombre}'")
+                    if permisos:
+                        cur.execute(f"GRANT {permisos} ON `{db_name}`.* TO '{rol_nombre}'")
+                    flash(f"Permisos del rol '{rol_nombre}' actualizados exitosamente a: {permisos}.", "success")
+                    
+                cur.execute("FLUSH PRIVILEGES")
+            conn_admin.commit()
+            conn_admin.close()
+            
+            roles_disponibles = get_mariadb_roles()
+        except Exception as e:
+            flash(f"Error al procesar el rol: {str(e)}", "danger")
+
+        return redirect(url_for("crear_rol"))
+
+    return render_template("crear_rol.html", roles=roles_disponibles)
 
 
 @app.route("/logout")

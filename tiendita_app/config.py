@@ -19,7 +19,7 @@ class Config:
     DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
     DB_HOST = os.environ.get("DB_HOST", "localhost")
     DB_PORT = int(os.environ.get("DB_PORT", "3306"))
-    DB_NAME = os.environ.get("DB_NAME", "tiendita")
+    DB_NAME = os.environ.get("DB_NAME", "tienditav2")
 
     # URI placeholder: SQLite en memoria para que Flask-SQLAlchemy inicie sin credenciales.
     # Se reemplaza en tiempo de ejecución justo después del login exitoso.

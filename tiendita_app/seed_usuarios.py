@@ -14,6 +14,7 @@ with app.app_context():
     if not Usuario.query.get("E00001"):
         admin = Usuario(
             ClaveEmpleado="E00001",
+            Username="admin",
             Nombre1="Ana",
             ApellidoP="García",
             Telefono="7711234567",
@@ -24,6 +25,7 @@ with app.app_context():
     if not Usuario.query.get("E00002"):
         empleado = Usuario(
             ClaveEmpleado="E00002",
+            Username="empleado",
             Nombre1="Luis",
             ApellidoP="Pérez",
             Telefono="7719876543",
@@ -34,7 +36,7 @@ with app.app_context():
     db.session.commit()
 
     # 2. Configurar roles y usuarios directamente en el gestor MySQL
-    db_name = app.config.get("DB_NAME", "tiendita")
+    db_name = app.config.get("DB_NAME", "tienditav2")
 
     # Creación de roles
     for role_name in ["admin_role", "empleado_role"]:
@@ -54,9 +56,7 @@ with app.app_context():
     # Usuarios de prueba para host comodín '%' y 'localhost'
     usuarios_cfg = [
         ("admin", "admin123", "admin_role"),
-        ("E00001", "admin123", "admin_role"),
         ("empleado", "empleado123", "empleado_role"),
-        ("E00002", "empleado123", "empleado_role"),
     ]
 
     for user_n, pwd, role_n in usuarios_cfg:
