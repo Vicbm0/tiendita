@@ -1,5 +1,5 @@
-import io
 from datetime import datetime
+from decimal import Decimal
 from functools import wraps
 from urllib.parse import quote_plus
 
@@ -10,27 +10,21 @@ from flask import (
     redirect,
     render_template,
     request,
-    send_file,
     session,
     url_for,
 )
-
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.units import cm
-from reportlab.platypus import (
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
-
-from reportlab.lib.styles import getSampleStyleSheet
 from sqlalchemy import create_engine, text
 
 from config import Config
-from models import DetalleVenta, Inventario, Producto, Usuario, Venta, db
+from models import (
+    DetalleVenta,
+    Inventario,
+    Producto,
+    Usuario,
+    Venta,
+    db,
+    transaccion,
+)
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -116,8 +110,12 @@ def _reconstruir_engine(host, port, db_name, user, password):
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if "clave_empleado" not in session:
-            flash("Inicia sesión para continuar.", "warning")
+        engine_activo = app.extensions.get("sqlalchemy", {}).engines.get(None)
+        es_sqlite = engine_activo and engine_activo.url.drivername.startswith("sqlite")
+
+        if "clave_empleado" not in session or es_sqlite:
+            session.clear()
+            flash("Tu sesión ha expirado o el servidor se reinició. Por favor inicia sesión nuevamente.", "warning")
             return redirect(url_for("login"))
         return view(*args, **kwargs)
 
@@ -256,9 +254,8 @@ def login():
             _reconstruir_engine(db_host, db_port, db_name, db_user_conectado, contrasena)
             orm_disponible = True
         except Exception as e_engine:
-            # Si el engine no se puede construir (ej. plugin de auth no soportado),
-            # continuamos en modo degradado: la sesión Flask funciona pero sin ORM.
-            orm_disponible = False
+            flash(f"Error al conectar con la base de datos MariaDB: {e_engine}", "danger")
+            return render_template("login.html")
 
         # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
         empleado_encontrado = None
@@ -405,10 +402,9 @@ def registro():
         )
 
         try:
-            db.session.add(nuevo_usuario)
-            db.session.commit()
+            with transaccion():
+                db.session.add(nuevo_usuario)
         except Exception as e:
-            db.session.rollback()
             flash(f"Error al registrar usuario: {str(e)}", "danger")
             return render_template("registro.html", roles=roles_disponibles, **valores_form)
 
@@ -564,17 +560,22 @@ def empleado_dashboard():
 @app.route("/empleado/venta", methods=["GET", "POST"])
 @login_required
 def realizar_venta():
-    productos = Producto.query.order_by(Producto.Nombre).all()
+    with transaccion(read_only=True):
+        productos = Producto.query.order_by(Producto.Nombre).all()
 
     if request.method == "POST":
         skus = request.form.getlist("sku")
         cantidades = request.form.getlist("cantidad")
+        simular_fallo = request.form.get("simular_fallo") == "1"
 
         lineas = []
         for sku, cantidad_raw in zip(skus, cantidades):
             if not sku or not cantidad_raw:
                 continue
-            cantidad = int(cantidad_raw)
+            try:
+                cantidad = int(cantidad_raw)
+            except ValueError:
+                continue
             if cantidad <= 0:
                 continue
             lineas.append((sku, cantidad))
@@ -583,32 +584,67 @@ def realizar_venta():
             flash("Agrega al menos un producto con cantidad mayor a cero.", "warning")
             return redirect(url_for("realizar_venta"))
 
-        # Validar stock disponible antes de tocar la base de datos.
-        for sku, cantidad in lineas:
-            inventario = Inventario.query.get(sku)
-            if inventario is None or inventario.Cantidad < cantidad:
-                producto = Producto.query.get(sku)
-                nombre = producto.Nombre if producto else sku
-                flash(f"Stock insuficiente para {nombre}.", "danger")
-                return redirect(url_for("realizar_venta"))
+        try:
+            total_venta = Decimal("0.00")
+            folio = ""
 
-        folio = siguiente_folio("V", "ClaveVenta", Venta)
-        venta = Venta(
-            ClaveVenta=folio,
-            FechaHora=datetime.now(),
-            ClaveEmpleado=session["clave_empleado"],
-        )
-        db.session.add(venta)
+            with transaccion():
+                # 1. Bloqueo pesimista de filas en inventario y verificación estricta de stock
+                lineas_procesadas = []
+                for sku, cantidad in lineas:
+                    producto = Producto.query.filter_by(SKU=sku).first()
+                    if not producto:
+                        raise ValueError(f"El producto con SKU '{sku}' no existe en la base de datos.")
 
-        for sku, cantidad in lineas:
-            db.session.add(
-                DetalleVenta(ClaveVenta=folio, SKU=sku, Cantidad=cantidad)
-            )
-            inventario = Inventario.query.get(sku)
-            inventario.Cantidad -= cantidad
+                    # with_for_update() asegura que otra venta concurrente no pueda vender el mismo stock
+                    inventario = (
+                        Inventario.query.filter_by(SKU=sku)
+                        .with_for_update()
+                        .first()
+                    )
+                    if inventario is None or inventario.Cantidad < cantidad:
+                        exist = inventario.Cantidad if inventario else 0
+                        raise ValueError(
+                            f"Stock insuficiente para '{producto.Nombre}'. "
+                            f"Existencias actuales: {exist}, Solicitadas: {cantidad}."
+                        )
 
-        db.session.commit()
-        flash(f"Venta {folio} registrada correctamente.", "success")
+                    subtotal = Decimal(str(producto.Precio)) * cantidad
+                    total_venta += subtotal
+                    lineas_procesadas.append((sku, cantidad, inventario))
+
+                # 2. Generación del folio de venta
+                folio = siguiente_folio("V", "ClaveVenta", Venta)
+
+                # 3. Registrar venta principal
+                venta = Venta(
+                    ClaveVenta=folio,
+                    FechaHora=datetime.now(),
+                    ClaveEmpleado=session["clave_empleado"],
+                )
+                db.session.add(venta)
+
+                # 4. Registrar detalle de venta y descontar inventario
+                for sku, cantidad, inventario in lineas_procesadas:
+                    db.session.add(
+                        DetalleVenta(ClaveVenta=folio, SKU=sku, Cantidad=cantidad)
+                    )
+                    inventario.Cantidad -= cantidad
+
+                # 5. CASO DE PRUEBA: Falla forzada a mitad de venta para comprobar Rollback total
+                if simular_fallo:
+                    raise RuntimeError(
+                        f"PRUEBA DE FALLA EN VENTA: Se forzó un error tras descontar inventario. "
+                        f"La transacción {folio} fue REVERTIDA por completo (Rollback)."
+                    )
+
+            # Éxito: commit confirmado
+            flash(f"Venta {folio} registrada exitosamente. Total: ${total_venta:,.2f}.", "success")
+
+        except Exception as e:
+            # El context manager transaccion() ya ejecutó db.session.rollback()
+            flash(f"Error en la venta (Transacción cancelada y revertida): {str(e)}", "danger")
+
         return redirect(url_for("realizar_venta"))
 
     return render_template("realizar_venta.html", productos=productos)
@@ -624,9 +660,10 @@ def agregar_producto():
         marca = request.form.get("marca", "").strip()
         cantidad_inicial = request.form.get("cantidad_inicial", "0").strip()
 
-        if Producto.query.get(sku):
-            flash("Ya existe un producto con ese SKU.", "danger")
-            return redirect(url_for("agregar_producto"))
+        with transaccion(read_only=True):
+            if Producto.query.get(sku):
+                flash("Ya existe un producto con ese SKU.", "danger")
+                return redirect(url_for("agregar_producto"))
 
         try:
             precio_val = float(precio)
@@ -639,12 +676,16 @@ def agregar_producto():
             flash("El precio debe ser mayor a 0.", "danger")
             return redirect(url_for("agregar_producto"))
 
-        producto = Producto(SKU=sku, Nombre=nombre, Precio=precio_val, Marca=marca)
-        db.session.add(producto)
-        db.session.add(Inventario(SKU=sku, Cantidad=max(cantidad_val, 0)))
-        db.session.commit()
+        try:
+            with transaccion():
+                producto = Producto(SKU=sku, Nombre=nombre, Precio=precio_val, Marca=marca)
+                db.session.add(producto)
+                db.session.add(Inventario(SKU=sku, Cantidad=max(cantidad_val, 0)))
 
-        flash(f"Producto {nombre} agregado al catálogo.", "success")
+            flash(f"Producto '{nombre}' agregado al catálogo exitosamente.", "success")
+        except Exception as e:
+            flash(f"Error al agregar producto (Transacción revertida): {str(e)}", "danger")
+
         return redirect(url_for("agregar_producto"))
 
     return render_template("agregar_producto.html", marcas=MARCAS_VALIDAS)
@@ -653,12 +694,13 @@ def agregar_producto():
 @app.route("/inventario/reabastecer", methods=["GET", "POST"])
 @login_required
 def reabastecer_inventario():
-    productos = (
-        db.session.query(Producto, Inventario)
-        .outerjoin(Inventario, Producto.SKU == Inventario.SKU)
-        .order_by(Producto.Nombre)
-        .all()
-    )
+    with transaccion(read_only=True):
+        productos = (
+            db.session.query(Producto, Inventario)
+            .outerjoin(Inventario, Producto.SKU == Inventario.SKU)
+            .order_by(Producto.Nombre)
+            .all()
+        )
 
     if request.method == "POST":
         sku = request.form.get("sku", "").strip()
@@ -666,11 +708,6 @@ def reabastecer_inventario():
 
         if not sku:
             flash("Selecciona un producto para reabastecer.", "warning")
-            return redirect(url_for("reabastecer_inventario"))
-
-        producto = Producto.query.get(sku)
-        if not producto:
-            flash("El producto seleccionado no existe.", "danger")
             return redirect(url_for("reabastecer_inventario"))
 
         try:
@@ -681,18 +718,26 @@ def reabastecer_inventario():
             flash("La cantidad a agregar debe ser un número entero mayor a 0.", "danger")
             return redirect(url_for("reabastecer_inventario"))
 
-        inventario = Inventario.query.get(sku)
-        if not inventario:
-            inventario = Inventario(SKU=sku, Cantidad=0)
-            db.session.add(inventario)
+        try:
+            with transaccion():
+                producto = Producto.query.filter_by(SKU=sku).first()
+                if not producto:
+                    raise ValueError("El producto seleccionado no existe.")
 
-        inventario.Cantidad += cantidad
-        db.session.commit()
+                inventario = Inventario.query.filter_by(SKU=sku).with_for_update().first()
+                if not inventario:
+                    inventario = Inventario(SKU=sku, Cantidad=0)
+                    db.session.add(inventario)
 
-        flash(
-            f"Se agregaron {cantidad} unidades a '{producto.Nombre}'. Existencias actuales: {inventario.Cantidad}.",
-            "success",
-        )
+                inventario.Cantidad += cantidad
+
+            flash(
+                f"Se agregaron {cantidad} unidades a '{producto.Nombre}'. Existencias actuales: {inventario.Cantidad}.",
+                "success",
+            )
+        except Exception as e:
+            flash(f"Error al reabastecer inventario (Transacción revertida): {str(e)}", "danger")
+
         return redirect(url_for("reabastecer_inventario"))
 
     return render_template("reabastecer_inventario.html", productos=productos)

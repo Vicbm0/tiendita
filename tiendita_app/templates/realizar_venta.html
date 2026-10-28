@@ -3,55 +3,92 @@
 {% block content %}
 <h1>Realizar Venta</h1>
 
-<form method="POST" id="form-venta">
+<form method="POST" id="form-venta" class="formulario" style="max-width: 750px;">
+    <h3>Productos a vender</h3>
     <table id="tabla-lineas">
         <thead>
             <tr>
                 <th>Producto</th>
+                <th>Precio</th>
                 <th>Cantidad</th>
+                <th>Subtotal</th>
                 <th></th>
             </tr>
         </thead>
         <tbody>
-            <tr>
+            <tr class="linea-producto">
                 <td>
-                    <select name="sku">
-                        <option value="">-- Selecciona --</option>
+                    <select name="sku" class="select-sku" required>
+                        <option value="" data-precio="0">-- Selecciona un producto --</option>
                         {% for p in productos %}
-                        <option value="{{ p.SKU }}">{{ p.Nombre }} (${{ '%.2f'|format(p.Precio) }})</option>
+                        <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">{{ p.Nombre }}</option>
                         {% endfor %}
                     </select>
                 </td>
-                <td><input type="number" name="cantidad" min="1" value="1"></td>
+                <td class="col-precio">$0.00</td>
+                <td><input type="number" name="cantidad" class="input-cant" min="1" value="1" style="width: 70px;"></td>
+                <td class="col-subtotal" style="font-weight: bold;">$0.00</td>
                 <td><button type="button" class="quitar-linea">✕</button></td>
             </tr>
         </tbody>
     </table>
 
-    <button type="button" id="agregar-linea">+ Agregar producto</button>
-    <br><br>
-    <button type="submit">Cobrar venta</button>
+    <button type="button" id="agregar-linea" style="background: #4a7c59; width: auto; align-self: flex-start;">+ Agregar otro producto</button>
+
+    <div style="text-align: right; margin: 1.2rem 0; font-size: 1.3rem;">
+        Total a cobrar: <span id="total-venta" style="font-weight: bold; color: #2f6f5e;">$0.00</span>
+    </div>
+
+    <button type="submit" style="padding: 0.8rem 1.5rem; font-size: 1.1rem; font-weight: bold;">
+        Cobrar venta
+    </button>
 </form>
 
 <template id="plantilla-linea">
-    <tr>
+    <tr class="linea-producto">
         <td>
-            <select name="sku">
-                <option value="">-- Selecciona --</option>
+            <select name="sku" class="select-sku" required>
+                <option value="" data-precio="0">-- Selecciona un producto --</option>
                 {% for p in productos %}
-                <option value="{{ p.SKU }}">{{ p.Nombre }} (${{ '%.2f'|format(p.Precio) }})</option>
+                <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">{{ p.Nombre }}</option>
                 {% endfor %}
             </select>
         </td>
-        <td><input type="number" name="cantidad" min="1" value="1"></td>
+        <td class="col-precio">$0.00</td>
+        <td><input type="number" name="cantidad" class="input-cant" min="1" value="1" style="width: 70px;"></td>
+        <td class="col-subtotal" style="font-weight: bold;">$0.00</td>
         <td><button type="button" class="quitar-linea">✕</button></td>
     </tr>
 </template>
 
 <script>
+function recalcularTotales() {
+    let total = 0;
+    document.querySelectorAll(".linea-producto").forEach(function(fila) {
+        const select = fila.querySelector(".select-sku");
+        const cantInput = fila.querySelector(".input-cant");
+        const precioTd = fila.querySelector(".col-precio");
+        const subtotalTd = fila.querySelector(".col-subtotal");
+
+        const opt = select.selectedOptions[0];
+        const precio = opt ? parseFloat(opt.getAttribute("data-precio") || 0) : 0;
+        const cant = parseInt(cantInput.value || 0);
+        const subtotal = precio * cant;
+
+        precioTd.textContent = "$" + precio.toFixed(2);
+        subtotalTd.textContent = "$" + subtotal.toFixed(2);
+        total += subtotal;
+    });
+    document.getElementById("total-venta").textContent = "$" + total.toFixed(2);
+}
+
+document.getElementById("tabla-lineas").addEventListener("change", recalcularTotales);
+document.getElementById("tabla-lineas").addEventListener("input", recalcularTotales);
+
 document.getElementById("agregar-linea").addEventListener("click", function () {
     const plantilla = document.getElementById("plantilla-linea").content.cloneNode(true);
     document.querySelector("#tabla-lineas tbody").appendChild(plantilla);
+    recalcularTotales();
 });
 
 document.querySelector("#tabla-lineas tbody").addEventListener("click", function (evento) {
@@ -59,6 +96,7 @@ document.querySelector("#tabla-lineas tbody").addEventListener("click", function
         const filas = document.querySelectorAll("#tabla-lineas tbody tr");
         if (filas.length > 1) {
             evento.target.closest("tr").remove();
+            recalcularTotales();
         }
     }
 });

@@ -1,8 +1,28 @@
+from contextlib import contextmanager
 from datetime import datetime
 
 from flask_sqlalchemy import SQLAlchemy
 
 db = SQLAlchemy()
+
+
+@contextmanager
+def transaccion(read_only=False):
+    """Context manager para garantizar transacciones ACID atómicas en MariaDB.
+    - Inicia, confirma (commit) y revierte (rollback) de forma consistente.
+    - Si ocurre cualquier excepción: revierte todos los cambios (rollback) y re-lanza el error.
+    - Si read_only=True: finaliza con rollback para liberar bloqueos/snapshots y no dejar conexiones sucias.
+    - Si es de escritura y no hay errores: ejecuta commit().
+    """
+    try:
+        yield db.session
+        if read_only:
+            db.session.rollback()
+        else:
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
 
 
 class Usuario(db.Model):
@@ -26,7 +46,6 @@ class Usuario(db.Model):
 
     @property
     def Rol(self):
-        # En el nuevo esquema los roles se gestionan directamente en MySQL
         return getattr(self, "_rol", "gestor")
 
     @property
@@ -34,13 +53,10 @@ class Usuario(db.Model):
         return self.Rol == "admin"
 
     def check_password(self, plain_password):
-        # La autenticación se delega al gestor MySQL; método de compatibilidad
         return True
 
     def set_password(self, plain_password):
         pass
-
-
 
 
 class Producto(db.Model):
