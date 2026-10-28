@@ -1,3 +1,4 @@
+import io
 from datetime import datetime
 from decimal import Decimal
 from functools import wraps
@@ -10,9 +11,15 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     session,
     url_for,
 )
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import cm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import create_engine, text
 
 from config import Config
@@ -865,6 +872,9 @@ def reporte_pdf():
     fecha_inicio = request.args.get("fecha_inicio") or None
     fecha_fin = request.args.get("fecha_fin") or None
     titulo, encabezados, filas, total = datos_reporte(tipo, fecha_inicio, fecha_fin)
+    if not encabezados:
+        flash("Tipo de reporte no válido.", "warning")
+        return redirect(url_for("generar_reporte"))
 
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=letter, topMargin=2 * cm, bottomMargin=2 * cm)
@@ -879,7 +889,11 @@ def reporte_pdf():
     elementos.append(Spacer(1, 0.6 * cm))
 
     # Contenido
-    tabla_datos = [encabezados] + [[str(c) for c in fila] for fila in filas]
+    if not filas:
+        tabla_datos = [encabezados, ["Sin registros"] + [""] * (len(encabezados) - 1)]
+    else:
+        tabla_datos = [encabezados] + [[str(c) for c in fila] for fila in filas]
+
     tabla = Table(tabla_datos, hAlign="LEFT")
     tabla.setStyle(
         TableStyle(
