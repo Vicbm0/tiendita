@@ -25,6 +25,7 @@
             <th>Folio</th>
             <th>Fecha</th>
             <th>Empleado</th>
+            <th>Método de Pago</th>
             <th>Productos Vendidos</th>
             <th>Total</th>
         </tr>
@@ -35,6 +36,7 @@
             <td style="font-weight: bold; color: #2f6f5e;">{{ v.ClaveVenta }}</td>
             <td>{{ v.FechaHora.strftime('%Y-%m-%d %H:%M') }}</td>
             <td>{{ v.empleado.nombre_completo }}</td>
+            <td>{{ v.MetodoPago }}</td>
             <td>
                 <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.88rem; list-style-type: square;">
                     {% for d in v.detalles %}
@@ -47,7 +49,7 @@
                     {% endfor %}
                 </ul>
             </td>
-            <td style="font-weight: bold; font-size: 1rem;">${{ '%.2f'|format(v.total) }}</td>
+            <td style="font-weight: bold; font-size: 1rem;">${{ '%.2f'|format(v.total_bd if v.total_bd is defined else v.total) }}</td>
         </tr>
         {% endfor %}
     </tbody>

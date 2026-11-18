@@ -19,6 +19,7 @@
             <th>Producto</th>
             <th>Marca</th>
             <th>Existencias</th>
+            <th>Estatus (fn_status_stock)</th>
         </tr>
     </thead>
     <tbody>
@@ -28,6 +29,7 @@
             <td>{{ p.Nombre }}</td>
             <td>{{ p.Marca }}</td>
             <td>{{ inv.Cantidad }}{% if inv.Cantidad <= umbral %} ⚠{% endif %}</td>
+            <td>{{ estatus_bd[p.SKU].estatus if estatus_bd and p.SKU in estatus_bd else '' }}</td>
         </tr>
         {% endfor %}
     </tbody>

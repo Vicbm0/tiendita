@@ -87,6 +87,7 @@ class Venta(db.Model):
     ClaveEmpleado = db.Column(
         db.String(10), db.ForeignKey("usuarios.ClaveEmpleado"), nullable=False
     )
+    MetodoPago = db.Column(db.String(10), nullable=False, default="Efectivo")
 
     detalles = db.relationship("DetalleVenta", backref="venta", lazy=True)
 

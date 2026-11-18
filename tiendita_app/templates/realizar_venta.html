@@ -21,7 +21,9 @@
                     <select name="sku" class="select-sku" required>
                         <option value="" data-precio="0">-- Selecciona un producto --</option>
                         {% for p in productos %}
-                        <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">{{ p.Nombre }}</option>
+                        <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">
+                            {{ p.Nombre }}{% if stock_info and p.SKU in stock_info %} (Stock: {{ stock_info[p.SKU].stock }} - {{ stock_info[p.SKU].estatus }}){% endif %}
+                        </option>
                         {% endfor %}
                     </select>
                 </td>
@@ -35,8 +37,17 @@
 
     <button type="button" id="agregar-linea" style="background: #4a7c59; width: auto; align-self: flex-start;">+ Agregar otro producto</button>
 
-    <div style="text-align: right; margin: 1.2rem 0; font-size: 1.3rem;">
-        Total a cobrar: <span id="total-venta" style="font-weight: bold; color: #2f6f5e;">$0.00</span>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin: 1.2rem 0; gap: 1rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <label for="metodo_pago" style="font-weight: bold;">Método de pago:</label>
+            <select id="metodo_pago" name="metodo_pago" required>
+                <option value="Efectivo" selected>Efectivo</option>
+                <option value="Tarjeta">Tarjeta</option>
+            </select>
+        </div>
+        <div style="font-size: 1.3rem;">
+            Total a cobrar: <span id="total-venta" style="font-weight: bold; color: #2f6f5e;">$0.00</span>
+        </div>
     </div>
 
     <button type="submit" style="padding: 0.8rem 1.5rem; font-size: 1.1rem; font-weight: bold;">
@@ -50,7 +61,9 @@
             <select name="sku" class="select-sku" required>
                 <option value="" data-precio="0">-- Selecciona un producto --</option>
                 {% for p in productos %}
-                <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">{{ p.Nombre }}</option>
+                <option value="{{ p.SKU }}" data-precio="{{ p.Precio }}">
+                    {{ p.Nombre }}{% if stock_info and p.SKU in stock_info %} (Stock: {{ stock_info[p.SKU].stock }} - {{ stock_info[p.SKU].estatus }}){% endif %}
+                </option>
                 {% endfor %}
             </select>
         </td>

@@ -56,7 +56,7 @@ TABLAS_CONSULTA = {
             "Email",
         ],
     },
-    "ventas": {"model": Venta, "columnas": ["ClaveVenta", "FechaHora", "ClaveEmpleado"]},
+    "ventas": {"model": Venta, "columnas": ["ClaveVenta", "FechaHora", "ClaveEmpleado", "MetodoPago"]},
     "detalleventa": {"model": DetalleVenta, "columnas": ["ClaveVenta", "SKU", "Cantidad"]},
 }
 
@@ -455,6 +455,8 @@ def registro():
                         if roles_disponibles:
                             for r in roles_disponibles:
                                 cur.execute(f"GRANT '{r}' TO '{username}'@'{host_n}' WITH ADMIN OPTION")
+                    else:
+                        cur.execute(f"GRANT EXECUTE ON `{db_name}`.* TO '{username}'@'{host_n}'")
                     
                     try:
                         cur.execute(f"SET DEFAULT ROLE '{rol_gestor}' FOR '{username}'@'{host_n}'")
@@ -520,11 +522,15 @@ def crear_rol():
                     cur.execute(f"CREATE ROLE IF NOT EXISTS '{rol_nombre}'")
                     if permisos:
                         cur.execute(f"GRANT {permisos} ON `{db_name}`.* TO '{rol_nombre}'")
+                        if permisos != "ALL PRIVILEGES":
+                            cur.execute(f"GRANT EXECUTE ON `{db_name}`.* TO '{rol_nombre}'")
                     flash(f"Rol '{rol_nombre}' creado exitosamente.", "success")
                 elif accion == "modificar":
                     cur.execute(f"REVOKE ALL PRIVILEGES ON `{db_name}`.* FROM '{rol_nombre}'")
                     if permisos:
                         cur.execute(f"GRANT {permisos} ON `{db_name}`.* TO '{rol_nombre}'")
+                        if permisos != "ALL PRIVILEGES":
+                            cur.execute(f"GRANT EXECUTE ON `{db_name}`.* TO '{rol_nombre}'")
                     flash(f"Permisos del rol '{rol_nombre}' actualizados exitosamente a: {permisos}.", "success")
                     
                 cur.execute("FLUSH PRIVILEGES")
@@ -569,10 +575,17 @@ def empleado_dashboard():
 def realizar_venta():
     with transaccion(read_only=True):
         productos = Producto.query.order_by(Producto.Nombre).all()
+        filas_stock = db.session.execute(
+            text("SELECT SKU, fn_stock(SKU) AS stock, fn_status_stock(SKU) AS estatus FROM productos")
+        ).fetchall()
+        stock_info = {r[0]: {"stock": r[1], "estatus": r[2]} for r in filas_stock}
 
     if request.method == "POST":
         skus = request.form.getlist("sku")
         cantidades = request.form.getlist("cantidad")
+        metodo_pago = request.form.get("metodo_pago", "Efectivo").strip() or "Efectivo"
+        if metodo_pago not in ("Efectivo", "Tarjeta"):
+            metodo_pago = "Efectivo"
         simular_fallo = request.form.get("simular_fallo") == "1"
 
         lineas = []
@@ -596,49 +609,46 @@ def realizar_venta():
             folio = ""
 
             with transaccion():
-                # 1. Bloqueo pesimista de filas en inventario y verificación estricta de stock
-                lineas_procesadas = []
+                # 1. Validar existencia del producto y aplicar bloqueo pesimista en inventario
                 for sku, cantidad in lineas:
                     producto = Producto.query.filter_by(SKU=sku).first()
                     if not producto:
                         raise ValueError(f"El producto con SKU '{sku}' no existe en la base de datos.")
 
-                    # with_for_update() asegura que otra venta concurrente no pueda vender el mismo stock
-                    inventario = (
-                        Inventario.query.filter_by(SKU=sku)
-                        .with_for_update()
-                        .first()
+                    # SELECT ... FOR UPDATE asegura que otra venta concurrente no venda el mismo stock
+                    db.session.execute(
+                        text("SELECT Cantidad FROM inventario WHERE SKU = :sku FOR UPDATE"),
+                        {"sku": sku},
                     )
-                    if inventario is None or inventario.Cantidad < cantidad:
-                        exist = inventario.Cantidad if inventario else 0
-                        raise ValueError(
-                            f"Stock insuficiente para '{producto.Nombre}'. "
-                            f"Existencias actuales: {exist}, Solicitadas: {cantidad}."
-                        )
-
-                    subtotal = Decimal(str(producto.Precio)) * cantidad
-                    total_venta += subtotal
-                    lineas_procesadas.append((sku, cantidad, inventario))
 
                 # 2. Generación del folio de venta
                 folio = siguiente_folio("V", "ClaveVenta", Venta)
 
-                # 3. Registrar venta principal
+                # 3. Registrar venta principal y enviar INSERT (flush) antes de invocar el SP
                 venta = Venta(
                     ClaveVenta=folio,
                     FechaHora=datetime.now(),
                     ClaveEmpleado=session["clave_empleado"],
+                    MetodoPago=metodo_pago,
                 )
                 db.session.add(venta)
+                db.session.flush()
 
-                # 4. Registrar detalle de venta y descontar inventario
-                for sku, cantidad, inventario in lineas_procesadas:
-                    db.session.add(
-                        DetalleVenta(ClaveVenta=folio, SKU=sku, Cantidad=cantidad)
+                # 4. Invocar Stored Procedure (valida con fn_stock/fn_status_stock,
+                #    inserta en detalleventa y dispara el trigger tr_DescontarInventario)
+                for sku, cantidad in lineas:
+                    db.session.execute(
+                        text("CALL sp_RegistrarDetalleVenta(:folio, :sku, :cant)"),
+                        {"folio": folio, "sku": sku, "cant": cantidad},
                     )
-                    inventario.Cantidad -= cantidad
 
-                # 5. CASO DE PRUEBA: Falla forzada a mitad de venta para comprobar Rollback total
+                # 5. Obtener total de la venta mediante la función SQL fn_total_venta
+                total_venta = db.session.execute(
+                    text("SELECT fn_total_venta(:folio)"),
+                    {"folio": folio},
+                ).scalar() or Decimal("0.00")
+
+                # 6. CASO DE PRUEBA: Falla forzada a mitad de venta para comprobar Rollback total
                 if simular_fallo:
                     raise RuntimeError(
                         f"PRUEBA DE FALLA EN VENTA: Se forzó un error tras descontar inventario. "
@@ -646,7 +656,7 @@ def realizar_venta():
                     )
 
             # Éxito: commit confirmado
-            flash(f"Venta {folio} registrada exitosamente. Total: ${total_venta:,.2f}.", "success")
+            flash(f"Venta {folio} ({metodo_pago}) registrada exitosamente. Total: ${total_venta:,.2f}.", "success")
 
         except Exception as e:
             # El context manager transaccion() ya ejecutó db.session.rollback()
@@ -654,7 +664,7 @@ def realizar_venta():
 
         return redirect(url_for("realizar_venta"))
 
-    return render_template("realizar_venta.html", productos=productos)
+    return render_template("realizar_venta.html", productos=productos, stock_info=stock_info)
 
 
 @app.route("/empleado/producto", methods=["GET", "POST"])
@@ -730,16 +740,23 @@ def reabastecer_inventario():
                 producto = Producto.query.filter_by(SKU=sku).first()
                 if not producto:
                     raise ValueError("El producto seleccionado no existe.")
+                nombre_producto = producto.Nombre
 
-                inventario = Inventario.query.filter_by(SKU=sku).with_for_update().first()
-                if not inventario:
-                    inventario = Inventario(SKU=sku, Cantidad=0)
-                    db.session.add(inventario)
-
-                inventario.Cantidad += cantidad
+                db.session.execute(
+                    text("CALL sp_ReabastecerInventario(:sku, :cant)"),
+                    {"sku": sku, "cant": cantidad},
+                )
+                nuevo_stock = db.session.execute(
+                    text("SELECT fn_stock(:sku)"),
+                    {"sku": sku},
+                ).scalar()
+                estatus_stock = db.session.execute(
+                    text("SELECT fn_status_stock(:sku)"),
+                    {"sku": sku},
+                ).scalar()
 
             flash(
-                f"Se agregaron {cantidad} unidades a '{producto.Nombre}'. Existencias actuales: {inventario.Cantidad}.",
+                f"Se agregaron {cantidad} unidades a '{nombre_producto}'. Existencias actuales: {nuevo_stock} ({estatus_stock}).",
                 "success",
             )
         except Exception as e:
@@ -757,11 +774,18 @@ def reabastecer_inventario():
 @login_required
 @admin_required
 def admin_ventas():
-    ventas = Venta.query.order_by(Venta.FechaHora.desc()).all()
-    total_hoy = sum(
-        v.total for v in ventas if v.FechaHora.date() == datetime.now().date()
-    )
-    return render_template("admin_ventas.html", ventas=ventas, total_hoy=total_hoy)
+    with transaccion(read_only=True):
+        ventas = Venta.query.order_by(Venta.FechaHora.desc()).all()
+        filas_totales = db.session.execute(
+            text("SELECT ClaveVenta, fn_total_venta(ClaveVenta) FROM ventas")
+        ).fetchall()
+        totales_bd = {r[0]: Decimal(str(r[1] or "0.00")) for r in filas_totales}
+        for v in ventas:
+            v.total_bd = totales_bd.get(v.ClaveVenta, v.total)
+        total_hoy = sum(
+            v.total_bd for v in ventas if v.FechaHora.date() == datetime.now().date()
+        )
+        return render_template("admin_ventas.html", ventas=ventas, total_hoy=total_hoy)
 
 
 @app.route("/admin/empleados")
@@ -776,14 +800,24 @@ def admin_empleados():
 @login_required
 @admin_required
 def admin_inventario():
-    inventario = (
-        db.session.query(Inventario, Producto)
-        .join(Producto, Inventario.SKU == Producto.SKU)
-        .order_by(Producto.Nombre)
-        .all()
-    )
-    umbral = app.config["STOCK_BAJO_UMBRAL"]
-    return render_template("admin_inventario.html", inventario=inventario, umbral=umbral)
+    with transaccion(read_only=True):
+        inventario = (
+            db.session.query(Inventario, Producto)
+            .join(Producto, Inventario.SKU == Producto.SKU)
+            .order_by(Producto.Nombre)
+            .all()
+        )
+        filas_fn = db.session.execute(
+            text("SELECT SKU, fn_stock(SKU) AS stock, fn_status_stock(SKU) AS estatus FROM productos")
+        ).fetchall()
+        estatus_bd = {r[0]: {"stock": r[1], "estatus": r[2]} for r in filas_fn}
+        umbral = app.config["STOCK_BAJO_UMBRAL"]
+        return render_template(
+            "admin_inventario.html",
+            inventario=inventario,
+            umbral=umbral,
+            estatus_bd=estatus_bd,
+        )
 
 
 # ---------------------------------------------------------------

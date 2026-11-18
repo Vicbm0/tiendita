@@ -44,6 +44,7 @@ CREATE TABLE ventas (
     ClaveVenta    VARCHAR(10) NOT NULL,
     FechaHora     DATETIME    NOT NULL,
     ClaveEmpleado VARCHAR(10) NOT NULL,
+    MetodoPago    VARCHAR(10) NOT NULL DEFAULT 'Efectivo',
     PRIMARY KEY (ClaveVenta),
     CONSTRAINT FK_Venta_Usuario FOREIGN KEY (ClaveEmpleado) REFERENCES usuarios (ClaveEmpleado)
 );
@@ -69,8 +70,8 @@ CREATE ROLE IF NOT EXISTS 'admin_role', 'empleado_role';
 -- Permisos del rol de Administrador
 GRANT ALL PRIVILEGES ON *.* TO 'admin_role' WITH GRANT OPTION;
 
--- Permisos del rol de Empleado (operaciones de venta, producto e inventario)
-GRANT SELECT, INSERT, UPDATE ON tienditav2.* TO 'empleado_role';
+-- Permisos del rol de Empleado (operaciones de venta, producto, inventario y ejecución de SP/FN)
+GRANT SELECT, INSERT, UPDATE, EXECUTE ON tienditav2.* TO 'empleado_role';
 
 -- =========================================================
 -- Usuarios de prueba en el Gestor (MySQL)
@@ -98,4 +99,125 @@ VALUES
     ('E00001', 'admin', 'Ana', NULL, 'García', NULL, '7711234567', 'admin@tiendita.com'),
     ('E00002', 'empleado', 'Luis', NULL, 'Pérez', NULL, '7719876543', 'empleado@tiendita.com')
 ON DUPLICATE KEY UPDATE Nombre1 = VALUES(Nombre1);
+
+-- =========================================================
+-- SQL Procedural: Funciones, Triggers y Stored Procedures
+-- =========================================================
+
+DELIMITER $$
+
+-- 1. Funciones (Functions)
+DROP FUNCTION IF EXISTS fn_stock$$
+CREATE FUNCTION fn_stock(p_sku VARCHAR(10)) RETURNS INT
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE v_stock INT;
+    SET v_stock = 0;
+    SET v_stock = (SELECT Cantidad FROM inventario WHERE SKU = p_sku);
+    RETURN IFNULL(v_stock, 0);
+END$$
+
+DROP FUNCTION IF EXISTS fn_status_stock$$
+CREATE FUNCTION fn_status_stock(p_sku VARCHAR(10)) RETURNS VARCHAR(20)
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE v_stock INT;
+    DECLARE v_status VARCHAR(20);
+    SET v_stock = fn_stock(p_sku);
+
+    IF v_stock <= 0 THEN
+        SET v_status = 'Agotado';
+    ELSEIF v_stock <= 10 THEN
+        SET v_status = 'Stock Bajo';
+    ELSE
+        SET v_status = 'Disponible';
+    END IF;
+
+    RETURN v_status;
+END$$
+
+DROP FUNCTION IF EXISTS fn_total_venta$$
+CREATE FUNCTION fn_total_venta(p_clave_venta VARCHAR(10)) RETURNS DECIMAL(10,2)
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE v_total DECIMAL(10,2);
+    SET v_total = 0.00;
+    SET v_total = (
+        SELECT IFNULL(SUM(d.Cantidad * p.Precio), 0.00)
+        FROM detalleventa d
+        INNER JOIN productos p ON d.SKU = p.SKU
+        WHERE d.ClaveVenta = p_clave_venta
+    );
+    RETURN v_total;
+END$$
+
+-- 2. Disparadores (Triggers)
+DROP TRIGGER IF EXISTS tr_DescontarInventario$$
+CREATE TRIGGER tr_DescontarInventario
+AFTER INSERT ON detalleventa
+FOR EACH ROW
+BEGIN
+    UPDATE inventario
+    SET Cantidad = Cantidad - NEW.Cantidad
+    WHERE SKU = NEW.SKU;
+END$$
+
+DROP TRIGGER IF EXISTS tr_DevolverInventario$$
+CREATE TRIGGER tr_DevolverInventario
+AFTER DELETE ON detalleventa
+FOR EACH ROW
+BEGIN
+    UPDATE inventario
+    SET Cantidad = Cantidad + OLD.Cantidad
+    WHERE SKU = OLD.SKU;
+END$$
+
+-- 3. Procedimientos Almacenados (Stored Procedures)
+DROP PROCEDURE IF EXISTS sp_RegistrarDetalleVenta$$
+CREATE PROCEDURE sp_RegistrarDetalleVenta(
+    IN p_clave_venta VARCHAR(10),
+    IN p_sku VARCHAR(10),
+    IN p_cantidad INT
+)
+BEGIN
+    DECLARE v_stock INT;
+    DECLARE v_status VARCHAR(20);
+
+    SET v_stock = fn_stock(p_sku);
+    SET v_status = fn_status_stock(p_sku);
+
+    IF (v_stock >= p_cantidad) AND (v_status != 'Agotado') THEN
+        INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad)
+        VALUES (p_clave_venta, p_sku, p_cantidad);
+    ELSE
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Stock insuficiente para realizar la venta del producto';
+    END IF;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_ReabastecerInventario$$
+CREATE PROCEDURE sp_ReabastecerInventario(
+    IN p_sku VARCHAR(10),
+    IN p_cantidad INT
+)
+BEGIN
+    IF p_cantidad <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'La cantidad a reabastecer debe ser mayor a cero';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM inventario WHERE SKU = p_sku) THEN
+        UPDATE inventario
+        SET Cantidad = Cantidad + p_cantidad
+        WHERE SKU = p_sku;
+    ELSE
+        INSERT INTO inventario (SKU, Cantidad)
+        VALUES (p_sku, p_cantidad);
+    END IF;
+END$$
+
+DELIMITER ;
 
