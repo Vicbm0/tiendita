@@ -788,6 +788,126 @@ def admin_ventas():
         return render_template("admin_ventas.html", ventas=ventas, total_hoy=total_hoy)
 
 
+@app.route("/admin/ventas/detalle/actualizar", methods=["POST"])
+@login_required
+@admin_required
+def actualizar_detalle_venta():
+    clave_venta = request.form.get("clave_venta", "").strip()
+    sku = request.form.get("sku", "").strip()
+    cantidad_raw = request.form.get("cantidad", "").strip()
+
+    if not clave_venta or not sku:
+        flash("Datos incompletos para actualizar el detalle de venta.", "warning")
+        return redirect(url_for("admin_ventas"))
+
+    try:
+        nueva_cantidad = int(cantidad_raw)
+        if nueva_cantidad <= 0:
+            raise ValueError()
+    except ValueError:
+        flash("La nueva cantidad debe ser un número entero mayor a 0.", "danger")
+        return redirect(url_for("admin_ventas"))
+
+    try:
+        with transaccion():
+            detalle = DetalleVenta.query.filter_by(ClaveVenta=clave_venta, SKU=sku).first()
+            if not detalle:
+                raise ValueError("El detalle de venta seleccionado no existe.")
+
+            db.session.execute(
+                text("SELECT Cantidad FROM inventario WHERE SKU = :sku FOR UPDATE"),
+                {"sku": sku},
+            )
+
+            diferencia = nueva_cantidad - detalle.Cantidad
+            if diferencia == 0:
+                flash("La cantidad indicada es igual a la actual.", "info")
+                return redirect(url_for("admin_ventas"))
+
+            if diferencia > 0:
+                stock_disponible = db.session.execute(
+                    text("SELECT fn_stock(:sku)"),
+                    {"sku": sku},
+                ).scalar() or 0
+                if stock_disponible < diferencia:
+                    raise ValueError(
+                        f"Stock insuficiente para aumentar en {diferencia} unidades. "
+                        f"Existencias actuales: {stock_disponible}."
+                    )
+
+            # UPDATE en detalleventa dispara automáticamente tr_ActualizarInventario
+            db.session.execute(
+                text(
+                    "UPDATE detalleventa SET Cantidad = :cant "
+                    "WHERE ClaveVenta = :folio AND SKU = :sku"
+                ),
+                {"cant": nueva_cantidad, "folio": clave_venta, "sku": sku},
+            )
+            nuevo_stock = db.session.execute(
+                text("SELECT fn_stock(:sku)"),
+                {"sku": sku},
+            ).scalar()
+            nuevo_total = db.session.execute(
+                text("SELECT fn_total_venta(:folio)"),
+                {"folio": clave_venta},
+            ).scalar() or Decimal("0.00")
+
+        flash(
+            f"Detalle {clave_venta} ({sku}) actualizado a {nueva_cantidad} u. "
+            f"Trigger tr_ActualizarInventario ajustó el stock a {nuevo_stock}. "
+            f"Nuevo total de la venta: ${Decimal(str(nuevo_total)):,.2f}.",
+            "success",
+        )
+    except Exception as e:
+        flash(f"Error al actualizar detalle de venta (Transacción revertida): {str(e)}", "danger")
+
+    return redirect(url_for("admin_ventas"))
+
+
+@app.route("/admin/ventas/detalle/eliminar", methods=["POST"])
+@login_required
+@admin_required
+def eliminar_detalle_venta():
+    clave_venta = request.form.get("clave_venta", "").strip()
+    sku = request.form.get("sku", "").strip()
+
+    if not clave_venta or not sku:
+        flash("Datos incompletos para eliminar el detalle de venta.", "warning")
+        return redirect(url_for("admin_ventas"))
+
+    try:
+        with transaccion():
+            detalle = DetalleVenta.query.filter_by(ClaveVenta=clave_venta, SKU=sku).first()
+            if not detalle:
+                raise ValueError("El detalle de venta seleccionado no existe.")
+            cantidad_devuelta = detalle.Cantidad
+
+            db.session.execute(
+                text("SELECT Cantidad FROM inventario WHERE SKU = :sku FOR UPDATE"),
+                {"sku": sku},
+            )
+
+            # DELETE en detalleventa dispara automáticamente tr_DevolverInventario
+            db.session.execute(
+                text("DELETE FROM detalleventa WHERE ClaveVenta = :folio AND SKU = :sku"),
+                {"folio": clave_venta, "sku": sku},
+            )
+            nuevo_stock = db.session.execute(
+                text("SELECT fn_stock(:sku)"),
+                {"sku": sku},
+            ).scalar()
+
+        flash(
+            f"Producto {sku} eliminado de la venta {clave_venta}. "
+            f"Trigger tr_DevolverInventario devolvió {cantidad_devuelta} u. al inventario (Stock actual: {nuevo_stock}).",
+            "success",
+        )
+    except Exception as e:
+        flash(f"Error al eliminar detalle de venta (Transacción revertida): {str(e)}", "danger")
+
+    return redirect(url_for("admin_ventas"))
+
+
 @app.route("/admin/empleados")
 @login_required
 @admin_required

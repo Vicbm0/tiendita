@@ -165,6 +165,16 @@ BEGIN
     WHERE SKU = NEW.SKU;
 END$$
 
+DROP TRIGGER IF EXISTS tr_ActualizarInventario$$
+CREATE TRIGGER tr_ActualizarInventario
+AFTER UPDATE ON detalleventa
+FOR EACH ROW
+BEGIN
+    UPDATE inventario
+    SET Cantidad = Cantidad + OLD.Cantidad - NEW.Cantidad
+    WHERE SKU = NEW.SKU;
+END$$
+
 DROP TRIGGER IF EXISTS tr_DevolverInventario$$
 CREATE TRIGGER tr_DevolverInventario
 AFTER DELETE ON detalleventa
@@ -190,8 +200,14 @@ BEGIN
     SET v_status = fn_status_stock(p_sku);
 
     IF (v_stock >= p_cantidad) AND (v_status != 'Agotado') THEN
-        INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad)
-        VALUES (p_clave_venta, p_sku, p_cantidad);
+        IF EXISTS (SELECT 1 FROM detalleventa WHERE ClaveVenta = p_clave_venta AND SKU = p_sku) THEN
+            UPDATE detalleventa
+            SET Cantidad = Cantidad + p_cantidad
+            WHERE ClaveVenta = p_clave_venta AND SKU = p_sku;
+        ELSE
+            INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad)
+            VALUES (p_clave_venta, p_sku, p_cantidad);
+        END IF;
     ELSE
         SIGNAL SQLSTATE '45000'
         SET MESSAGE_TEXT = 'Stock insuficiente para realizar la venta del producto';

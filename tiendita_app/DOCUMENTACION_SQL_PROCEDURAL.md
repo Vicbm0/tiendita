@@ -77,7 +77,7 @@ END
 
 ---
 
-### 2.2. Disparadores (`TRIGGERS`)
+### 2.2. Disparadores (`TRIGGERS`) — Cobertura Completa DML (`INSERT`, `UPDATE`, `DELETE`)
 
 #### `tr_DescontarInventario` (`AFTER INSERT ON detalleventa`)
 Cada vez que se registra una línea en `detalleventa`, descuenta automáticamente `NEW.Cantidad` en la tabla `inventario`.
@@ -88,6 +88,19 @@ FOR EACH ROW
 BEGIN
     UPDATE inventario
     SET Cantidad = Cantidad - NEW.Cantidad
+    WHERE SKU = NEW.SKU;
+END
+```
+
+#### `tr_ActualizarInventario` (`AFTER UPDATE ON detalleventa`)
+Cuando se modifica la cantidad vendida de una línea existente en `detalleventa`, ajusta automáticamente la diferencia en `inventario` sumando lo que se había descontado (`OLD.Cantidad`) y restando la nueva cantidad (`NEW.Cantidad`).
+```sql
+CREATE TRIGGER tr_ActualizarInventario
+AFTER UPDATE ON detalleventa
+FOR EACH ROW
+BEGIN
+    UPDATE inventario
+    SET Cantidad = Cantidad + OLD.Cantidad - NEW.Cantidad
     WHERE SKU = NEW.SKU;
 END
 ```
@@ -110,7 +123,7 @@ END
 ### 2.3. Procedimientos Almacenados (`STORED PROCEDURES`)
 
 #### `sp_RegistrarDetalleVenta(p_clave_venta, p_sku, p_cantidad)`
-Valida el stock disponible usando las funciones `fn_stock` y `fn_status_stock`. Si hay existencias suficientes, inserta en `detalleventa` (disparando automáticamente el trigger `tr_DescontarInventario`). Si no alcanza, lanza una excepción con `SIGNAL SQLSTATE '45000'` para abortar y revertir la transacción.
+Valida el stock disponible usando las funciones `fn_stock` y `fn_status_stock`. Si hay existencias suficientes y el producto ya existía en ese folio, hace `UPDATE` (disparando `tr_ActualizarInventario`); si es nuevo en el folio, hace `INSERT` en `detalleventa` (disparando `tr_DescontarInventario`). Si no alcanza el stock, lanza una excepción con `SIGNAL SQLSTATE '45000'` para abortar y revertir la transacción.
 ```sql
 CREATE PROCEDURE sp_RegistrarDetalleVenta(
     IN p_clave_venta VARCHAR(10),
@@ -125,8 +138,14 @@ BEGIN
     SET v_status = fn_status_stock(p_sku);
 
     IF (v_stock >= p_cantidad) AND (v_status != 'Agotado') THEN
-        INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad)
-        VALUES (p_clave_venta, p_sku, p_cantidad);
+        IF EXISTS (SELECT 1 FROM detalleventa WHERE ClaveVenta = p_clave_venta AND SKU = p_sku) THEN
+            UPDATE detalleventa
+            SET Cantidad = Cantidad + p_cantidad
+            WHERE ClaveVenta = p_clave_venta AND SKU = p_sku;
+        ELSE
+            INSERT INTO detalleventa (ClaveVenta, SKU, Cantidad)
+            VALUES (p_clave_venta, p_sku, p_cantidad);
+        END IF;
     ELSE
         SIGNAL SQLSTATE '45000'
         SET MESSAGE_TEXT = 'Stock insuficiente para realizar la venta del producto';
@@ -192,8 +211,10 @@ END
 Ejecuta `CALL sp_ReabastecerInventario(:sku, :cant)` dentro de `with transaccion():` y consulta el stock resultante y su estatus mediante `SELECT fn_stock(:sku)` y `SELECT fn_status_stock(:sku)`.
 
 ### 3.3. Paneles de Administración (`/admin/ventas` y `/admin/inventario`)
-* **`admin_ventas()`** ([`app.py`](app.py) líneas 773–788 y [`templates/admin_ventas.html`](templates/admin_ventas.html)): Obtiene el total de cada venta directamente con `SELECT ClaveVenta, fn_total_venta(ClaveVenta) FROM ventas` y muestra la columna `MetodoPago`.
-* **`admin_inventario()`** ([`app.py`](app.py) líneas 799–820 y [`templates/admin_inventario.html`](templates/admin_inventario.html)): Consulta `fn_stock(SKU)` y `fn_status_stock(SKU)` para mostrar en la tabla la columna `Estatus (fn_status_stock)`.
+* **`admin_ventas()`** ([`app.py`](app.py) líneas 773–788 y [`templates/admin_ventas.html`](templates/admin_ventas.html)): Obtiene el total de cada venta directamente con `SELECT ClaveVenta, fn_total_venta(ClaveVenta) FROM ventas` y muestra la columna `MetodoPago` junto con controles por renglón para actualizar o devolver artículos.
+* **`actualizar_detalle_venta()`** ([`app.py`](app.py) líneas 791–864, ruta `POST /admin/ventas/detalle/actualizar`): Valida stock disponible con `fn_stock(:sku)` si aumenta la cantidad y ejecuta `UPDATE detalleventa`, disparando automáticamente **`tr_ActualizarInventario`**.
+* **`eliminar_detalle_venta()`** ([`app.py`](app.py) líneas 867–908, ruta `POST /admin/ventas/detalle/eliminar`): Ejecuta `DELETE FROM detalleventa`, disparando automáticamente **`tr_DevolverInventario`** para regresar las unidades al stock.
+* **`admin_inventario()`** ([`app.py`](app.py) líneas 919–940 y [`templates/admin_inventario.html`](templates/admin_inventario.html)): Consulta `fn_stock(SKU)` y `fn_status_stock(SKU)` para mostrar en la tabla la columna `Estatus (fn_status_stock)`.
 
 ### 3.4. Seguridad y Permisos `EXECUTE`
 * En `schema.sql` se otorgó `EXECUTE` al rol `'empleado_role'` sobre `tienditav2.*`.

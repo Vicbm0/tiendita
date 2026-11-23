@@ -40,16 +40,39 @@
             <td>
                 <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.88rem; list-style-type: square;">
                     {% for d in v.detalles %}
-                    <li style="margin-bottom: 0.25rem;">
-                        <strong>{{ d.Cantidad }}x</strong> {{ d.producto.Nombre }}
-                        <span style="color: #667; font-size: 0.82rem;">(${{ '%.2f'|format(d.producto.Precio) }} c/u)</span>
+                    <li style="margin-bottom: 0.45rem;">
+                        <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                            <span>
+                                <strong>{{ d.Cantidad }}x</strong> {{ d.producto.Nombre }}
+                                <span style="color: #667; font-size: 0.82rem;">(${{ '%.2f'|format(d.producto.Precio) }}
+                                    c/u)</span>
+                            </span>
+                            <form method="POST" action="{{ url_for('actualizar_detalle_venta') }}"
+                                style="display: inline-flex; align-items: center; gap: 0.25rem; margin: 0;">
+                                <input type="hidden" name="clave_venta" value="{{ v.ClaveVenta }}">
+                                <input type="hidden" name="sku" value="{{ d.SKU }}">
+                                <input type="number" name="cantidad" min="1" value="{{ d.Cantidad }}"
+                                    style="width: 55px; padding: 0.15rem 0.3rem; font-size: 0.8rem;" required>
+                                <button type="submit"
+                                    style="padding: 0.2rem 0.45rem; font-size: 0.78rem; background: #2f6f5e;">Actualizar</button>
+                            </form>
+                            <form method="POST" action="{{ url_for('eliminar_detalle_venta') }}"
+                                style="display: inline; margin: 0;"
+                                onsubmit="return confirm('¿Devolver {{ d.Cantidad }}x {{ d.producto.Nombre }} al inventario?');">
+                                <input type="hidden" name="clave_venta" value="{{ v.ClaveVenta }}">
+                                <input type="hidden" name="sku" value="{{ d.SKU }}">
+                                <button type="submit"
+                                    style="padding: 0.2rem 0.45rem; font-size: 0.78rem; background: #b23b3b;">Devolver</button>
+                            </form>
+                        </div>
                     </li>
                     {% else %}
                     <span style="color: #888; font-style: italic;">Sin detalles</span>
                     {% endfor %}
                 </ul>
             </td>
-            <td style="font-weight: bold; font-size: 1rem;">${{ '%.2f'|format(v.total_bd if v.total_bd is defined else v.total) }}</td>
+            <td style="font-weight: bold; font-size: 1rem;">${{ '%.2f'|format(v.total_bd if v.total_bd is defined else
+                v.total) }}</td>
         </tr>
         {% endfor %}
     </tbody>
