@@ -3,14 +3,16 @@ set -e
 
 echo "=== 1. Actualizando paquetes e instalando MariaDB + Python en Termux ==="
 pkg update -y
+pkg upgrade -y -o Dpkg::Options::="--force-confold"
 pkg install -y mariadb python git
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+mkdir -p "$PREFIX/tmp"
 
 echo "=== 2. Inicializando base de datos MariaDB (si no existe) ==="
 if [ ! -d "$PREFIX/var/lib/mysql/mysql" ]; then
-    mariadb-install-db
+    mariadb-install-db --auth-root-authentication-method=normal
 fi
 
 echo "=== 3. Iniciando MariaDB escuchando en toda la red (0.0.0.0:3306) ==="
@@ -30,8 +32,8 @@ mariadb -u root tienditav2 < "$APP_DIR/seed_productos.sql"
 
 echo "=== 5. Instalando dependencias Python para Flask ==="
 pip install --upgrade pip
-pip install Flask==3.0.3 Flask-SQLAlchemy==3.1.1 PyMySQL==1.1.1 Werkzeug==3.0.4
-pip install reportlab==4.2.5 || echo "Aviso: reportlab (exportación PDF) no se instaló; la app funcionará sin PDF."
+pip install Flask Flask-SQLAlchemy PyMySQL Werkzeug
+pip install reportlab || echo "Aviso: reportlab (exportación PDF) no se instaló; la app funcionará sin PDF."
 
 echo ""
 echo "✅ Instalación completada."
