@@ -5,10 +5,27 @@
     <h1>Login</h1>
     <form method="POST">
         <label for="usuario">Usuario de Base de Datos (Gestor)</label>
-        <input type="text" id="usuario" name="usuario" placeholder="ej. admin, empleado o E00001" required autofocus>
+        <input type="text" id="usuario" name="usuario" value="{{ usuario or '' }}" placeholder="ej. admin, empleado o E00001" required autofocus>
 
         <label for="contrasena">Contraseña de Base de Datos</label>
-        <input type="password" id="contrasena" name="contrasena" required>
+        <input type="password" id="contrasena" name="contrasena" placeholder="Contraseña (vacío si root local no tiene)">
+
+        <label for="db_host">Servidor de Base de Datos (IP / Host)</label>
+        <input type="text" id="db_host" name="db_host" value="{{ db_host or '127.0.0.1' }}" placeholder="127.0.0.1 o IP de laptop/móvil" required>
+        <small style="color: #667; font-size: 0.78rem; margin-top: -0.3rem;">
+            Usa <code>127.0.0.1</code> para BD local o la IP (ej. <code>192.168.1.x</code>) si está en una laptop u otro móvil.
+        </small>
+
+        <details style="margin: 0.3rem 0; font-size: 0.88rem;">
+            <summary style="cursor: pointer; color: #2f6f5e; font-weight: bold;">Opciones avanzadas: Puerto y Base de Datos</summary>
+            <div style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem;">
+                <label for="db_port">Puerto MariaDB</label>
+                <input type="number" id="db_port" name="db_port" value="{{ db_port or 3306 }}" min="1" max="65535">
+
+                <label for="db_name">Nombre de Base de Datos</label>
+                <input type="text" id="db_name" name="db_name" value="{{ db_name or 'tienditav2' }}">
+            </div>
+        </details>
 
         <button type="submit">Entrar</button>
     </form>

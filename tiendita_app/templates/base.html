@@ -2,14 +2,26 @@
 <html lang="es">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#2f6f5e">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
     <title>{% block title %}Tiendita{% endblock %}</title>
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='icon.svg') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-192.png') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
     <header class="topbar">
-        <span class="brand">Tiendita</span>
+        <div class="topbar-head">
+            <span class="brand">Tiendita</span>
+            {% if session.get('clave_empleado') %}
+            <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Menú" aria-expanded="false">☰</button>
+            {% endif %}
+        </div>
         {% if session.get('clave_empleado') %}
-        <nav>
+        <nav id="main-nav">
             {% if session.get('rol') == 'admin' %}
                 <a href="{{ url_for('admin_ventas') }}">Ventas</a>
                 <a href="{{ url_for('admin_empleados') }}">Empleados</a>
@@ -24,7 +36,8 @@
             {% endif %}
         </nav>
         <span class="user-info">
-            {{ session.get('nombre') }}
+            <span class="bd-badge" title="Servidor de base de datos conectado">BD: {{ session.get('db_host', '127.0.0.1') }}</span>
+            <span>{{ session.get('nombre') }}</span>
             <a href="{{ url_for('logout') }}">Salir</a>
         </span>
         {% endif %}
@@ -43,5 +56,21 @@
 
         {% block content %}{% endblock %}
     </main>
+
+    <script>
+        (function () {
+            const toggle = document.getElementById("menu-toggle");
+            const nav = document.getElementById("main-nav");
+            if (toggle && nav) {
+                toggle.addEventListener("click", function () {
+                    const abierto = nav.classList.toggle("abierto");
+                    toggle.setAttribute("aria-expanded", abierto ? "true" : "false");
+                });
+            }
+            if ("serviceWorker" in navigator) {
+                navigator.serviceWorker.register("/sw.js").catch(function () {});
+            }
+        })();
+    </script>
 </body>
 </html>

@@ -84,10 +84,22 @@ GRANT 'admin_role' TO 'admin'@'%' WITH ADMIN OPTION;
 GRANT 'empleado_role' TO 'admin'@'%' WITH ADMIN OPTION;
 SET DEFAULT ROLE 'admin_role' FOR 'admin'@'%';
 
+CREATE USER IF NOT EXISTS 'admin'@'localhost' IDENTIFIED BY 'admin123';
+GRANT ALL PRIVILEGES ON *.* TO 'admin'@'localhost' WITH GRANT OPTION;
+GRANT 'admin_role' TO 'admin'@'localhost' WITH ADMIN OPTION;
+GRANT 'empleado_role' TO 'admin'@'localhost' WITH ADMIN OPTION;
+SET DEFAULT ROLE 'admin_role' FOR 'admin'@'localhost';
+
 -- Usuario Empleado de prueba (contraseña: empleado123)
 CREATE USER IF NOT EXISTS 'empleado'@'%' IDENTIFIED BY 'empleado123';
 GRANT 'empleado_role' TO 'empleado'@'%';
+GRANT EXECUTE ON tienditav2.* TO 'empleado'@'%';
 SET DEFAULT ROLE 'empleado_role' FOR 'empleado'@'%';
+
+CREATE USER IF NOT EXISTS 'empleado'@'localhost' IDENTIFIED BY 'empleado123';
+GRANT 'empleado_role' TO 'empleado'@'localhost';
+GRANT EXECUTE ON tienditav2.* TO 'empleado'@'localhost';
+SET DEFAULT ROLE 'empleado_role' FOR 'empleado'@'localhost';
 
 FLUSH PRIVILEGES;
 

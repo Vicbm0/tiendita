@@ -2,8 +2,8 @@
 {% block title %}Inventario{% endblock %}
 {% block content %}
 <h1>Admin</h1>
-<div class="tabs" style="display: flex; justify-content: space-between; align-items: flex-end;">
-    <div style="display: flex; gap: 0.5rem;">
+<div class="tabs" style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 0.5rem;">
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
         <a class="tab" href="{{ url_for('admin_ventas') }}">Ventas</a>
         <a class="tab" href="{{ url_for('admin_empleados') }}">Empleados</a>
         <a class="tab activo" href="{{ url_for('admin_inventario') }}">Inventario</a>
@@ -12,6 +12,7 @@
     <a href="{{ url_for('reabastecer_inventario') }}" style="background: #2f6f5e; color: white; padding: 0.5rem 1rem; border-radius: 4px; text-decoration: none; font-size: 0.88rem; font-weight: bold; margin-bottom: 0.2rem;">+ Reabastecer Stock</a>
 </div>
 
+<div class="tabla-wrapper">
 <table class="tabla-datos">
     <thead>
         <tr>
@@ -34,5 +35,6 @@
         {% endfor %}
     </tbody>
 </table>
+</div>
 <p class="nota">⚠ Existencias en o por debajo de {{ umbral }} unidades.</p>
 {% endblock %}

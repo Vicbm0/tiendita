@@ -27,6 +27,7 @@
         <span>Generado el {{ reporte.fecha_generacion }}</span>
     </div>
 
+    <div class="tabla-wrapper">
     <table class="tabla-datos">
         <thead>
             <tr>
@@ -45,6 +46,7 @@
             {% endfor %}
         </tbody>
     </table>
+    </div>
 
     <p class="reporte-total">Total: {{ '%.2f'|format(reporte.total) }}</p>
 

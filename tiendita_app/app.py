@@ -1,4 +1,6 @@
 import io
+import os
+import socket
 from datetime import datetime
 from decimal import Decimal
 from functools import wraps
@@ -12,14 +14,20 @@ from flask import (
     render_template,
     request,
     send_file,
+    send_from_directory,
     session,
     url_for,
 )
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.units import cm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+try:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    REPORTLAB_DISPONIBLE = True
+except ImportError:
+    REPORTLAB_DISPONIBLE = False
 from sqlalchemy import create_engine, text
 
 from config import Config
@@ -170,8 +178,13 @@ def siguiente_clave_empleado(rol, nombre1, nombre2, apellido_p, apellido_m):
 
 
 # ---------------------------------------------------------------
-# Autenticación y Registro
+# Autenticación, PWA y Registro
 # ---------------------------------------------------------------
+@app.route("/sw.js")
+def service_worker():
+    return send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+
+
 @app.route("/", methods=["GET"])
 def index():
     return redirect(url_for("login"))
@@ -179,17 +192,31 @@ def index():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    default_host = app.config.get("DB_HOST", "127.0.0.1") or "127.0.0.1"
+    default_port = int(app.config.get("DB_PORT", 3306) or 3306)
+    default_name = app.config.get("DB_NAME", "tienditav2") or "tienditav2"
+
     if request.method == "POST":
         login_input = request.form.get("usuario", "").strip()
         contrasena = request.form.get("contrasena", "")
+        db_host = request.form.get("db_host", "").strip() or default_host
+        db_port_raw = request.form.get("db_port", "").strip()
+        try:
+            db_port = int(db_port_raw) if db_port_raw else default_port
+        except ValueError:
+            db_port = default_port
+        db_name = request.form.get("db_name", "").strip() or default_name
+
+        ctx_login = {
+            "usuario": login_input,
+            "db_host": db_host,
+            "db_port": db_port,
+            "db_name": db_name,
+        }
 
         if not login_input:
             flash("Ingresa tu usuario de base de datos.", "warning")
-            return render_template("login.html")
-
-        db_host = app.config.get("DB_HOST", "localhost")
-        db_port = int(app.config.get("DB_PORT", 3306))
-        db_name = app.config.get("DB_NAME", "tiendita")
+            return render_template("login.html", **ctx_login)
 
         # Candidatos de usuario de base de datos:
         # 1. El identificador directo ingresado (ej. 'admin', 'empleado', 'E00001', 'E00002')
@@ -226,7 +253,7 @@ def login():
                 flash(f"No se pudo conectar al servidor de base de datos ({db_host}:{db_port}). Verifica que esté en línea y accesible.", "danger")
             else:
                 flash(f"Error al conectar a la base de datos: {msg}", "danger")
-            return render_template("login.html")
+            return render_template("login.html", **ctx_login)
 
         # Inspeccionar privilegios y roles asignados en el gestor MySQL
         rol = "empleado"
@@ -262,7 +289,7 @@ def login():
             orm_disponible = True
         except Exception as e_engine:
             flash(f"Error al conectar con la base de datos MariaDB: {e_engine}", "danger")
-            return render_template("login.html")
+            return render_template("login.html", **ctx_login)
 
         # Asociar la sesión con el registro del empleado (garantizando FK válida para ventas)
         empleado_encontrado = None
@@ -317,11 +344,20 @@ def login():
         session["rol"] = rol
         session["nombre"] = nombre_mostrar
         session["db_user"] = db_user_conectado
+        session["db_host"] = db_host
+        session["db_port"] = db_port
+        session["db_name"] = db_name
 
         flash(f"Bienvenido, {nombre_mostrar} (Rol en gestor: {rol}).", "success")
         return redirect(url_for("dashboard"))
 
-    return render_template("login.html")
+    return render_template(
+        "login.html",
+        usuario="",
+        db_host=default_host,
+        db_port=default_port,
+        db_name=default_name,
+    )
 
 
 def get_mariadb_roles():
@@ -1022,6 +1058,10 @@ def generar_reporte():
 @login_required
 @admin_required
 def reporte_pdf():
+    if not REPORTLAB_DISPONIBLE:
+        flash("La exportación a PDF no está disponible en este dispositivo (falta reportlab).", "warning")
+        return redirect(url_for("generar_reporte"))
+
     tipo = request.args.get("tipo")
     fecha_inicio = request.args.get("fecha_inicio") or None
     fecha_fin = request.args.get("fecha_fin") or None
@@ -1316,5 +1356,26 @@ def generar_consulta():
     )
 
 
+def _obtener_ip_local():
+    """Obtiene la IP local de la interfaz de red activa (o 127.0.0.1 si no hay red)."""
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        if s:
+            s.close()
+
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    flask_host = os.environ.get("FLASK_HOST", "0.0.0.0")
+    flask_port = int(os.environ.get("FLASK_PORT", "5000"))
+    flask_debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    ip_local = _obtener_ip_local()
+    print(f" * Tiendita POS lista en local: http://127.0.0.1:{flask_port}")
+    if ip_local != "127.0.0.1":
+        print(f" * Tiendita POS en red local (móvil/laptop): http://{ip_local}:{flask_port}")
+    app.run(host=flask_host, port=flask_port, debug=flask_debug)

@@ -115,6 +115,7 @@
 
 {% if resultados is not none %}
 <h2>Resultados ({{ resultados|length }})</h2>
+<div class="tabla-wrapper">
 <table class="tabla-datos">
     <thead>
         <tr>
@@ -133,6 +134,7 @@
         {% endfor %}
     </tbody>
 </table>
+</div>
 {% endif %}
 
 <script>
