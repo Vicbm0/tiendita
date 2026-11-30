@@ -1,5 +1,7 @@
-const CACHE_NAME = "tiendita-pos-v1";
+const CACHE_NAME = "tiendita-pos-v2";
+const OFFLINE_URL = "/static/offline.html";
 const STATIC_ASSETS = [
+  "/static/offline.html",
   "/static/style.css",
   "/static/manifest.json",
   "/static/icon.svg",
@@ -38,6 +40,12 @@ self.addEventListener("fetch", (event) => {
           return resp;
         })
         .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request).catch(() => caches.match(OFFLINE_URL, { ignoreSearch: true }))
     );
     return;
   }
